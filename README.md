@@ -2,7 +2,9 @@
   <img src="assets/Banner.png" alt="JobFit Agent banner" width="100%" />
 </p>
 
-> **Adapta tu CV a cualquier oferta de trabajo con IA local  100% privado, 100% tuyo.**
+> **EN:** Local AI agent that scores CV–job fit and rewrites your CV for ATS, using LM Studio, Sentence Transformers and Gradio.
+
+> **Adapta tu CV a cualquier oferta de trabajo con IA local — 100% privado, 100% tuyo.**
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue?logo=python)](https://python.org)
 [![Gradio](https://img.shields.io/badge/Interfaz-Gradio-orange)](https://gradio.app)
@@ -18,17 +20,17 @@ JobFit Agent analiza una oferta de trabajo y tu CV, y en segundos entrega:
 | Entregable | Descripción |
 |---|---|
 | **A · Diagnóstico de encaje** | Score 0 a 100 + fortalezas y gaps vs. la oferta |
-| **B · Keywords ATS** | Clasificadas: presentes , débiles  o ausentes  |
+| **B · Keywords ATS** | Clasificadas: presentes, débiles o ausentes |
 | **C · Plan de cambios** | Lista priorizada: alto / medio / opcional |
-| **D · CV reescrito** | CV completo listo para enviar  descargable en `.txt` y `.docx` |
+| **D · CV reescrito** | CV completo listo para enviar — descargable en `.txt` y `.docx` |
 | **E · Variantes Resumen + Skills** | Versión ATS-first y versión Recruiter-first |
-| **F · Checklist ATS final** | 1215 puntos de validación antes de enviar |
+| **F · Checklist ATS final** | 12–15 puntos de validación antes de enviar |
 
 > Todo el procesamiento ocurre en tu máquina. Ningún dato sale al exterior.
 
 ---
 
-##  Inicio rápido
+## Inicio rápido
 
 ```bash
 # 1. Preparar entorno
@@ -38,7 +40,7 @@ pip install -r requirements.txt
 
 # 2. Arrancar
 python main.py
-#  Abre http://localhost:7860
+# Abre http://localhost:7860
 ```
 
 O con doble clic en Windows:
@@ -49,47 +51,47 @@ start_jobfit.bat
 
 ---
 
-##  Configuración de LM Studio
+## Configuración de LM Studio
 
 Sin LM Studio, la app funciona en **modo básico** (reglas). Con LM Studio activo se generan los 6 entregables con calidad profesional.
 
 1. Descarga desde [lmstudio.ai](https://lmstudio.ai)
 2. Carga un modelo (Llama 3, Mistral, Qwen)
-3. **Local Server**  **Start Server** (puerto `1234`)
-4. Vuelve a JobFit  detecta la conexión automáticamente
+3. **Local Server** → **Start Server** (puerto `1234`)
+4. Vuelve a JobFit → detecta la conexión automáticamente
 
 ---
 
-##  Estructura del proyecto
+## Estructura del proyecto
 
 ```
-JobFit_1/
- main.py                  # Punto de entrada
- start_jobfit.bat         # Launcher Windows (1 clic)
- dev_tools.bat            # Panel de desarrollador
- requirements.txt
-
- src/
-    llm/                 # Cliente LM Studio
-    extractor/           # Parsers CV y ofertas (PDF / DOCX / TXT)
-    auditor/             # Scoring de realismo de ofertas
-    matcher/             # Matching semántico (Sentence Transformers)
-    generator/           # Adaptador CV + analizador ATS completo
-    scraper/             # Extracción desde URLs de empleo
-
- interface/               # Interfaz web Gradio
- config/                  # Settings y prompts del LLM
- data/                    # Templates y archivos temporales
- exports/                 # CVs generados
- tests/                   # Suite de tests
- scripts/                 # Utilidades (check_env, log_viewer)
- docs/                    # Documentación técnica
- logs/                    # Logs de la aplicación
+Jobfit/
+├── main.py                  # Punto de entrada
+├── start_jobfit.bat         # Launcher Windows (1 clic)
+├── dev_tools.bat            # Panel de desarrollador
+├── requirements.txt
+│
+├── src/
+│   ├── llm/                 # Cliente LM Studio
+│   ├── extractor/           # Parsers CV y ofertas (PDF / DOCX / TXT)
+│   ├── auditor/             # Scoring de realismo de ofertas
+│   ├── matcher/             # Matching semántico (Sentence Transformers)
+│   ├── generator/           # Adaptador CV + analizador ATS completo
+│   └── scraper/             # Extracción desde URLs de empleo
+│
+├── interface/               # Interfaz web Gradio
+├── config/                  # Settings y prompts del LLM
+├── data/                    # Templates y archivos temporales
+├── exports/                 # CVs generados
+├── tests/                   # Suite de tests
+├── scripts/                 # Utilidades (check_env, log_viewer)
+├── docs/                    # Documentación técnica
+└── logs/                    # Logs de la aplicación
 ```
 
 ---
 
-##  Cómo se usa
+## Cómo se usa
 
 ### 1 · Análisis ATS completo
 
@@ -97,7 +99,7 @@ JobFit_1/
 2. Sube tu CV (PDF, DOCX o TXT)
 3. Pega la URL o el texto de la oferta
 4. Ajusta idioma, longitud y nivel si quieres
-5. Pulsa **Analizar**  obtienes los 6 entregables al instante
+5. Pulsa **Generar Análisis Completo** → obtienes los 6 entregables
 6. Descarga el CV reescrito en `.txt` o `.docx`
 
 El CV generado:
@@ -108,12 +110,14 @@ El CV generado:
 
 ### 2 · Auditoría de ofertas
 
-Pega solo la oferta para obtener un score de realismo 0100 con detección de:
+Pega solo la oferta para obtener un score de realismo 0–100 con detección de:
 - Contradicciones seniority vs. salario
 - Requisitos imposibles o indefinidos
 - Stack tecnológico incoherente
 
-### 3 · Matching CV  Oferta
+### 3 · Matching CV ↔ Oferta (modo CLI)
+
+`python main.py --cli --cv-path ruta/cv.pdf --job-url URL`
 
 Compara semánticamente tu perfil con los requisitos de la posición:
 - Algoritmo: `all-MiniLM-L6-v2` (Sentence Transformers)
@@ -122,7 +126,7 @@ Compara semánticamente tu perfil con los requisitos de la posición:
 
 ---
 
-##  Herramientas de desarrollo
+## Herramientas de desarrollo
 
 ```bash
 dev_tools.bat                            # Menú: tests, deps, estado, reset venv
@@ -133,22 +137,21 @@ python scripts/check_env.py              # Verificar entorno
 
 ---
 
-##  Variables de entorno (`.env`)
+## Variables de entorno (`.env`)
 
 ```env
-LOG_LEVEL=INFO
-MAX_CV_SIZE_MB=10
-SCRAPING_TIMEOUT=30
-USER_AGENT="JobFit Agent 1.0"
+LMSTUDIO_BASE_URL=http://localhost:1234/v1
+LMSTUDIO_MODEL=local-model
+USE_LMSTUDIO=true
 ```
 
 ---
 
-##  Privacidad
+## Privacidad
 
-- **Sin APIs externas**  toda la IA corre localmente con LM Studio
-- **Sin almacenamiento permanente**  CVs procesados en memoria y temporales
-- **Logs locales**  solo información técnica, nunca contenido de CVs
+- **Sin APIs externas** — toda la IA corre localmente con LM Studio
+- **Sin base de datos** — los CVs generados se guardan solo como archivos temporales locales
+- **Logs locales** — solo información técnica
 
 ---
 
@@ -171,11 +174,11 @@ Para dudas o sugerencias, abre un issue o contacta a través de [Skorpion02](htt
 
 ---
 
-##  Agradecimientos
+## Agradecimientos
 
-- [LM Studio](https://lmstudio.ai)  runtime de IA local
-- [Hugging Face](https://huggingface.co)  modelos de embeddings
-- [Gradio](https://gradio.app)  interfaz web
+- [LM Studio](https://lmstudio.ai) — runtime de IA local
+- [Hugging Face](https://huggingface.co) — modelos de embeddings
+- [Gradio](https://gradio.app) — interfaz web
 
 ---
 
