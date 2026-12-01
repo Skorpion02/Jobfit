@@ -252,7 +252,7 @@ Responde SOLO con el JSON estructurado:"""
                 return []
             models_response = self.client.models.list()
             return [model.id for model in models_response.data]
-        except:
+        except Exception:
             return []
     
     def is_model_available(self, model_name: str) -> bool:

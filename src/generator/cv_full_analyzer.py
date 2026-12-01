@@ -12,9 +12,7 @@ Orquesta los 6 entregables del análisis completo ATS:
 import json
 import logging
 import re
-from typing import Dict, List, Optional
-
-logger = logging.getLogger(__name__)
+from typing import Dict, Optional
 
 # Importar prompts
 from config.prompts import (
@@ -33,6 +31,8 @@ try:
     from src.llm.lmstudio_client import lmstudio_client
 except ImportError:
     lmstudio_client = None
+
+logger = logging.getLogger(__name__)
 
 
 # ─────────────────────────────────────────────────────────
@@ -227,7 +227,7 @@ class CVFullAnalyzer:
             logros_list = data.get("logros", [])
             stack_list = data.get("stack", [])
             if logros_list or stack_list:
-                logros_str = "\n".join(f"- {l}" for l in logros_list)
+                logros_str = "\n".join(f"- {logro}" for logro in logros_list)
                 stack_str = ", ".join(stack_list)
                 logger.info(
                     "Extraídos %d logros y %d elementos de stack",

@@ -48,7 +48,7 @@ for handler in logging.root.handlers:
         if hasattr(sys.stdout, 'reconfigure'):
             try:
                 sys.stdout.reconfigure(encoding='utf-8')
-            except:
+            except Exception:
                 pass  # Si falla, continuar sin UTF-8 en consola
 
 logger = logging.getLogger(__name__)

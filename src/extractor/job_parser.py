@@ -194,7 +194,7 @@ class JobParser:
                     return title.title() if title.islower() else title
 
         # Buscar en primeras líneas
-        lines = [l.strip() for l in text.split('\n')[:15] if l.strip()]
+        lines = [line.strip() for line in text.split('\n')[:15] if line.strip()]
         if lines and len(lines[0]) > 80:
             # Oferta en un solo párrafo: "Data Scientist (Mid) en Madrid. Requisitos: ..."
             first = re.split(r'\.\s|:\s|\s+(?:en|in|at)\s+|\s+[-–|]\s+', lines[0], maxsplit=1)[0]

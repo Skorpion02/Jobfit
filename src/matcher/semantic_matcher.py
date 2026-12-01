@@ -1,8 +1,7 @@
 from sentence_transformers import SentenceTransformer
-import numpy as np
 import logging
 from sklearn.metrics.pairwise import cosine_similarity
-from typing import List, Dict, Tuple
+from typing import List, Dict
 import re
 
 logger = logging.getLogger(__name__)
@@ -113,7 +112,6 @@ class SemanticMatcher:
         cv_embedding = self.model.encode([cv_text])
 
         # Normalizar shapes
-        import numpy as _np
         if hasattr(req_embeddings, 'ndim') and req_embeddings.ndim == 1:
             req_embeddings = req_embeddings.reshape(1, -1)
         if hasattr(cv_embedding, 'ndim') and cv_embedding.ndim == 1:

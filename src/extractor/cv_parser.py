@@ -3,7 +3,6 @@ import PyPDF2
 import pdfplumber
 from typing import Dict, List, Optional
 import re
-import json
 
 class CVParser:
     def __init__(self):

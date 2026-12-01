@@ -4,17 +4,15 @@ Test suite consolidado para JobFit Agent
 """
 
 import sys
-import os
 from pathlib import Path
 
 # Agregar src al path
 sys.path.append(str(Path(__file__).parent.parent / "src"))
 
 import pytest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from src.extractor.cv_parser import CVParser
-from src.extractor.job_parser import JobParser  
 from src.matcher.semantic_matcher import SemanticMatcher
 from src.generator.cv_adapter import CVAdapter
 from src.auditor.realism_scorer import RealismScorer

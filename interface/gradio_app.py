@@ -424,7 +424,7 @@ class JobFitApp:
                     with open(log_path, 'r', encoding=encoding, errors='ignore') as f:
                         lines = f.readlines()
                         break
-                except:
+                except Exception:
                     continue
             
             if lines:
@@ -459,7 +459,7 @@ class JobFitApp:
                 return """
 > 📝 **Modo básico** - Usando extracción basada en reglas
 """
-        except:
+        except Exception:
             return """
 > 📝 **Modo básico** - Usando extracción basada en reglas
 """
