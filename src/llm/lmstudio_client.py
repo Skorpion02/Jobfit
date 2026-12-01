@@ -26,7 +26,7 @@ class LMStudioClient:
         # Crear el cliente no abre ninguna conexión
         self.client = OpenAI(
             base_url=self.base_url,
-            api_key="lm-studio",  # LM Studio no requiere API key real
+            api_key=settings.lmstudio_api_key,  # LM Studio no la necesita; Groq u otros sí
             timeout=90.0  # Timeout de 90 segundos para procesamiento de IA
         )
         self._available = False

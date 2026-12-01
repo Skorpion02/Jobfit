@@ -14,6 +14,8 @@ import logging
 import re
 from typing import Dict, Optional
 
+from config.settings import settings
+
 # Importar prompts
 from config.prompts import (
     ATS_SYSTEM_PROMPT,
@@ -328,7 +330,7 @@ class CVFullAnalyzer:
         overlap = job_words & cv_words
         score = min(100, int(len(overlap) / max(len(job_words), 1) * 200))
         return {
-            "resumen_oferta": "Oferta procesada en modo básico (LM Studio no disponible). Revisión manual recomendada.",
+            "resumen_oferta": f"Oferta procesada en modo básico ({settings.llm_provider_name} no disponible). Revisión manual recomendada.",
             "score": score,
             "razon_score": f"Score estimado basado en solapamiento de {len(overlap)} términos comunes.",
             "fortalezas": [{"fortaleza": f"Término común: {w}", "cita_cv": w} for w in list(overlap)[:5]],
@@ -441,14 +443,24 @@ class CVFullAnalyzer:
             return self._clean_cv_output(response.strip())
 
         # Fallback: devolver el cv_text con nota
+        if settings.demo_mode:
+            how_to = (
+                f"⚠️ {settings.llm_provider_name} no ha respondido (puede ser el límite de uso de la demo). "
+                "CV reescrito no generado.\n\n"
+                "Vuelve a intentarlo en un minuto.\n\n"
+            )
+        else:
+            how_to = (
+                f"⚠️ {settings.llm_provider_name} no disponible. CV reescrito no generado.\n\n"
+                "Para generar el CV reescrito:\n"
+                "1. Inicia LM Studio\n"
+                "2. Carga un modelo (ej. LLaMA3, Mistral, Qwen)\n"
+                "3. Inicia el servidor local\n"
+                "4. Repite el análisis\n\n"
+            )
         return (
-            "⚠️ LM Studio no disponible. CV reescrito no generado.\n\n"
-            "Para generar el CV reescrito:\n"
-            "1. Inicia LM Studio\n"
-            "2. Carga un modelo (ej. LLaMA3, Mistral, Qwen)\n"
-            "3. Inicia el servidor local\n"
-            "4. Repite el análisis\n\n"
-            "--- CV ORIGINAL (sin reescribir) ---\n\n"
+            how_to
+            + "--- CV ORIGINAL (sin reescribir) ---\n\n"
             + cv_text
         )
 
@@ -521,11 +533,11 @@ class CVFullAnalyzer:
         # Fallback
         return {
             "ats_first": {
-                "resumen": "⚠️ LM Studio no disponible. Activa LM Studio para generar esta variante.",
+                "resumen": f"⚠️ {settings.llm_provider_name} no disponible: variante no generada.",
                 "skills": "Completa con tus skills relevantes para la oferta.",
             },
             "recruiter_first": {
-                "resumen": "⚠️ LM Studio no disponible. Activa LM Studio para generar esta variante.",
+                "resumen": f"⚠️ {settings.llm_provider_name} no disponible: variante no generada.",
                 "skills": "Completa con tus skills más diferenciadoras.",
             },
         }

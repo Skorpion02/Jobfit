@@ -5,6 +5,8 @@ from typing import Dict, Optional, Tuple, List
 import tempfile
 from pathlib import Path
 
+from config.settings import settings
+
 # Importar nuestros módulos
 from src.scraper.job_scraper import JobScraper
 from src.auditor.realism_scorer import RealismScorer
@@ -15,6 +17,25 @@ from src.generator.cv_adapter import CVAdapter
 from src.generator.ats_optimizer import ATS_Optimizer # <- Importar el nuevo optimizador
 from src.generator.cv_full_analyzer import CVFullAnalyzer  # <- Análisis Pro ATS
 import uuid # <- Importar para nombres de archivo únicos
+
+DEMO_DISABLED_MESSAGE = "Desactivado en la demo pública: los logs mostrarían la actividad de otros usuarios."
+
+DEMO_NOTICE = """
+> 🌐 **Demo pública.** El análisis con IA se hace con {provider}, un servicio externo:
+> lo que subas sale de esta página. **No subas tu CV real ni datos personales**; usa un CV de ejemplo.
+> Para privacidad total, ejecuta JobFit en tu equipo con LM Studio
+> ([instrucciones](https://github.com/Skorpion02/Jobfit#inicio-rápido)).
+"""
+
+PRIVACY_LOCAL = """### 🔒 Privacidad
+- Los datos se procesan localmente
+- No se almacenan CVs ni información personal
+- Archivos temporales se eliminan automáticamente"""
+
+PRIVACY_DEMO = """### 🔒 Privacidad (demo pública)
+- El texto del CV y de la oferta se envía al servicio de IA externo para generar el análisis
+- JobFit no guarda CVs: los archivos temporales se eliminan
+- Para que nada salga de tu equipo, ejecútalo en local con LM Studio"""
 
 class JobFitApp:
     def __init__(self):
@@ -102,10 +123,11 @@ class JobFitApp:
                 stack="",
             )
 
+            llm_name = settings.llm_provider_name
             llm_note = (
-                "\n> 🤖 **LM Studio activo** — análisis generado con IA\n"
+                f"\n> 🤖 **{llm_name} activo** — análisis generado con IA\n"
                 if results.get("llm_used")
-                else "\n> ⚠️ **LM Studio no disponible** — resultados aproximados (modo básico)\n"
+                else f"\n> ⚠️ **{llm_name} no disponible** — resultados aproximados (modo básico)\n"
             )
 
             # ── Formatear A) Diagnóstico ──────────
@@ -239,7 +261,8 @@ class JobFitApp:
 {checklist_md}
 """
 
-            status = f"✅ Análisis completo generado {'con LM Studio' if results.get('llm_used') else '(modo básico — activa LM Studio para mejor calidad)'}"
+            status = (f"✅ Análisis completo generado con {llm_name}" if results.get('llm_used')
+                      else f"✅ Análisis completo generado (modo básico — {llm_name} no disponible)")
             return tab_a, tab_b, tab_c, tab_d, tab_e, tab_f, str(txt_path), str(docx_path), status
 
         except Exception as exc:
@@ -335,6 +358,8 @@ class JobFitApp:
 
     def get_diagnostics(self):
         """Obtiene información de diagnóstico del sistema"""
+        if settings.demo_mode:
+            return DEMO_DISABLED_MESSAGE
         import platform
         from pathlib import Path
         
@@ -350,7 +375,6 @@ class JobFitApp:
         diagnostics.append("## 🤖 LM Studio")
         try:
             from src.llm.lmstudio_client import lmstudio_client
-            from config.settings import settings
             
             diagnostics.append(f"- **URL configurada:** `{settings.lmstudio_base_url}`")
             diagnostics.append(f"- **Modelo configurado:** `{settings.lmstudio_model}`")
@@ -407,6 +431,8 @@ class JobFitApp:
     
     def get_recent_logs(self, num_lines: int = 100):
         """Obtiene las últimas líneas del log"""
+        if settings.demo_mode:
+            return DEMO_DISABLED_MESSAGE
         from pathlib import Path
         
         log_path = Path(__file__).parent.parent / "logs" / "jobfit.log"
@@ -440,20 +466,27 @@ class JobFitApp:
         """Obtiene el estado de LM Studio para mostrar en la interfaz"""
         try:
             from src.llm.lmstudio_client import lmstudio_client
-            from config.settings import settings
             
+            llm_name = settings.llm_provider_name
             # Al cargar la página se comprueba ya, sin esperar al intervalo de reintento
             if settings.use_lmstudio and lmstudio_client.refresh():
-                models = lmstudio_client.get_available_models()
                 current_model = lmstudio_client.model
+                if settings.demo_mode:
+                    return f"\n> 🤖 **{llm_name} activo** - Modelo: `{current_model}`\n"
+                models = lmstudio_client.get_available_models()
                 return f"""
-> 🤖 **LM Studio activo** - Modelo: `{current_model}` 
+> 🤖 **{llm_name} activo** - Modelo: `{current_model}`
 > 📋 Modelos disponibles: {', '.join(models[:3])}{'...' if len(models) > 3 else ''}
 """
+            elif settings.use_lmstudio and settings.demo_mode:
+                return f"""
+> ⚠️ **{llm_name} no responde ahora mismo** (puede ser el límite de uso de la demo) - Usando extracción basada en reglas
+> 💡 Vuelve a intentarlo en un minuto
+"""
             elif settings.use_lmstudio:
-                return """
-> ⚠️ **LM Studio configurado pero no disponible** - Usando extracción basada en reglas
-> 💡 Inicia LM Studio para mejorar la precisión del análisis
+                return f"""
+> ⚠️ **{llm_name} configurado pero no disponible** - Usando extracción basada en reglas
+> 💡 Inicia {llm_name} para mejorar la precisión del análisis
 """
             else:
                 return """
@@ -933,6 +966,8 @@ No se pudieron procesar los requisitos o el CV. Verifica que:
 
 Analiza ofertas de trabajo y adapta tu CV de forma inteligente sin añadir información falsa.
 """)
+            if settings.demo_mode:
+                gr.Markdown(DEMO_NOTICE.format(provider=settings.llm_provider_name))
             # Estado de LM Studio: se vuelve a comprobar cada vez que se carga la página,
             # así detecta LM Studio aunque se haya abierto después de arrancar JobFit
             lmstudio_status_md = gr.Markdown(self._get_lmstudio_status())
@@ -1082,7 +1117,7 @@ A) Diagnóstico · B) Keywords · C) Plan de cambios · D) CV reescrito · E) Va
                     )
 
                 # Pestaña 4: Diagnóstico
-                with gr.TabItem("🔧 Diagnóstico"):
+                with gr.TabItem("🔧 Diagnóstico", visible=not settings.demo_mode):
                     gr.Markdown("### Diagnóstico del Sistema y LM Studio")
                     
                     with gr.Row():
@@ -1143,7 +1178,7 @@ A) Diagnóstico · B) Keywords · C) Plan de cambios · D) CV reescrito · E) Va
                 
                 # Pestaña 4: Información
                 with gr.TabItem("ℹ️ Información"):
-                    gr.Markdown("""
+                    gr.Markdown(f"""
 ### 🤖 Sobre JobFit Agent
 
 Este agente inteligente te ayuda a:
@@ -1169,10 +1204,7 @@ Este agente inteligente te ayuda a:
 - ❌ NO inventa skills ni experiencias
 - ❌ NO añade información no verificable
 
-### 🔒 Privacidad
-- Los datos se procesan localmente
-- No se almacenan CVs ni información personal
-- Archivos temporales se eliminan automáticamente
+{PRIVACY_DEMO if settings.demo_mode else PRIVACY_LOCAL}
 """)
 
             app.load(self._get_lmstudio_status, outputs=lmstudio_status_md)

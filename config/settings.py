@@ -8,7 +8,16 @@ class Settings(BaseSettings):
     # Si LM Studio no responde, se vuelve a comprobar como mucho cada N segundos
     # (así se detecta si se abre después de arrancar JobFit, sin reiniciar)
     lmstudio_recheck_seconds: int = 30
-    
+    # LM Studio no necesita clave. Para otro servidor compatible con la API de OpenAI
+    # (p. ej. Groq en la demo online) se indica aquí, por variable de entorno o secreto.
+    lmstudio_api_key: str = "lm-studio"
+    # Nombre del servicio de IA que se muestra en la interfaz
+    llm_provider_name: str = "LM Studio"
+
+    # Demo pública (Hugging Face Spaces): avisa de que los datos salen a una API externa
+    # y desactiva el diagnóstico y los logs, que mostrarían la actividad de otros usuarios
+    demo_mode: bool = False
+
     # Model configurations
     embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
     llm_model: str = "gpt-4o-mini"
