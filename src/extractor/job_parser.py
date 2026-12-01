@@ -114,7 +114,10 @@ class JobParser:
         
         # Extraer información básica
         title = self._extract_title(job_text)
-        seniority = self._extract_seniority(job_text_lower)
+        # El nivel indicado en el título ("Data Scientist (Mid)") manda sobre el resto del texto
+        seniority = self._extract_seniority(title.lower()) if title else None
+        if not seniority:
+            seniority = self._extract_seniority(job_text_lower)
         location = self._extract_location(job_text)
         salary_range = self._extract_salary(job_text)
         years_experience = self._extract_years_experience(job_text_lower)
@@ -142,15 +145,20 @@ class JobParser:
         if not text or not isinstance(text, str):
             return ""
             
-        # Remover espacios excesivos
-        text = re.sub(r'\s+', ' ', text)
-        
         # Remover URLs
         text = re.sub(r'http[s]?://(?:[a-zA-Z]|[0-9]|[$-_@.&+]|[!*\\(\\),]|(?:%[0-9a-fA-F][0-9a-fA-F]))+', '', text)
-        
-        # Remover caracteres especiales problemáticos
-        text = re.sub(r'[^\w\s.,;:!?()-]', '', text)
-        
+
+        # Remover caracteres especiales problemáticos (emojis, símbolos decorativos).
+        # Se conservan viñetas, moneda y símbolos útiles en requisitos (C++, C#, CI/CD, 5+ años).
+        text = re.sub(r'[^\w\s.,;:!?()\-–—€$£%+#/&•·▪▫*\'"]', '', text)
+
+        # Normalizar espacios sin perder los saltos de línea: las reglas usan
+        # las líneas para detectar el título, las secciones y las viñetas.
+        text = text.replace('\r\n', '\n').replace('\r', '\n')
+        text = re.sub(r'[ \t\f\v]+', ' ', text)
+        text = re.sub(r' *\n *', '\n', text)
+        text = re.sub(r'\n{3,}', '\n\n', text)
+
         return text.strip()
     
     def _extract_title(self, text: str) -> Optional[str]:
@@ -182,18 +190,23 @@ class JobParser:
                 
                 if (5 <= len(title) <= 70 and
                     any(keyword in title.lower() for keyword in job_keywords)):
-                    return title.title()
-        
+                    # Respetar las mayúsculas originales ("Analista de Datos", no "Analista De Datos")
+                    return title.title() if title.islower() else title
+
         # Buscar en primeras líneas
         lines = [l.strip() for l in text.split('\n')[:15] if l.strip()]
+        if lines and len(lines[0]) > 80:
+            # Oferta en un solo párrafo: "Data Scientist (Mid) en Madrid. Requisitos: ..."
+            first = re.split(r'\.\s|:\s|\s+(?:en|in|at)\s+|\s+[-–|]\s+', lines[0], maxsplit=1)[0]
+            lines.insert(0, first.strip())
         for line in lines:
             if (8 <= len(line) <= 80 and
                 not any(x in line.lower() for x in ['http', '@', 'www', 'ubicación', 'salario']) and
                 any(keyword in line.lower() for keyword in job_keywords)):
-                # Limpiar línea
-                line = re.sub(r'[\[\]()]', '', line)
+                # Limpiar línea: quitar notas entre paréntesis ("(Mid)", "(h/m)")
+                line = re.sub(r'\s*[\[(][^\])]*[\])]', '', line)
                 line = re.sub(r'^\d+[\.)\s]+', '', line)
-                return line.strip()
+                return line.strip(' -–:')
         
         return None
     
@@ -207,16 +220,21 @@ class JobParser:
         # Orden de prioridad (más específico primero)
         seniority_levels = [
             ('lead', ['tech lead', 'team lead', 'principal', 'architect', 'staff', 'director']),
-            ('senior', ['senior', r'sr\.', ' sr ', 'sénior', 'experto', 'avanzado']),
-            ('mid', ['mid level', 'middle', 'semi senior', 'intermediate', 'mid-level']),
+            # "avanzado" no se usa: suele describir una habilidad ("SQL avanzado"), no el nivel del puesto
+            ('senior', ['senior', 'sr.', 'sr', 'sénior', 'experto']),
+            ('mid', ['mid level', 'mid-level', 'mid', 'middle', 'semi senior', 'semi-senior', 'ssr', 'intermediate']),
             ('junior', ['junior', r'jr\.', ' jr ', 'trainee', 'entry level', 'graduate', 'inicial'])
         ]
         
+        # "semi senior" contiene "senior": se resuelve antes del bucle
+        if re.search(r'(?<!\w)(?:semi[\s-]?senior|ssr)(?!\w)', text_lower):
+            return 'mid'
+
         # Buscar en orden de especificidad
         for level, keywords in seniority_levels:
             for keyword in keywords:
-                # Usar regex para word boundaries
-                if re.search(r'\b' + re.escape(keyword) + r'\b', text_lower):
+                # Límites de palabra que también funcionan con "sr." o "semi-senior"
+                if re.search(r'(?<!\w)' + re.escape(keyword) + r'(?![\w-])', text_lower):
                     return level
         
         # Inferir de años de experiencia si está disponible
@@ -277,42 +295,63 @@ class JobParser:
         return None
     
     def _extract_salary(self, text: str) -> Optional[str]:
-        """Extrae el rango salarial"""
-        salary_patterns = [
-            # Rangos: 18.000-24.000€ o 18k-24k
-            r'(\d{2,3})[\.,]?(\d{3})?\s*[-–]\s*(\d{2,3})[\.,]?(\d{3})?\s*[€k]',
-            # Salario único: 30.000€ o 30k
-            r'(?:salario|salary|sueldo)[^\d]*(\d{2,3})[\.,]?(\d{3})?\s*[€k]',
-            # Formato k: 30-40k o 30k
-            r'(\d{2,3})\s*[-–]\s*(\d{2,3})\s*k',
-            r'(\d{2,3})\s*k[€\s]',
-        ]
-        
-        for pattern in salary_patterns:
-            matches = re.findall(pattern, text, re.IGNORECASE)
-            if matches:
-                match = matches[0]
-                if isinstance(match, tuple):
-                    # Filtrar elementos vacíos
-                    parts = [p for p in match if p]
-                    if len(parts) >= 2:
-                        # Rango
-                        val1 = int(parts[0])
-                        val2 = int(parts[1]) if len(parts) > 1 else None
-                        # Validar que sean valores razonables (15k-200k)
-                        if val2 and 15 <= val1 <= 200 and 15 <= val2 <= 200:
-                            return f"{val1}k-{val2}k€"
-                        elif 15 <= val1 <= 200:
-                            return f"{val1}k€"
-                    elif len(parts) == 1:
-                        val = int(parts[0])
-                        if 15 <= val <= 200:
-                            return f"{val}k€"
+        """Extrae el rango salarial anual y lo devuelve como '40k-50k€' o '35k€'"""
+        if not text or not isinstance(text, str):
+            return None
+
+        # Importe: 40.000 / 40,000 / 40 000 / 40000 / 40k / 40K, con moneda delante opcional ($90,000)
+        amount = r'(?:[$£€]\s*)?(\d{1,3}(?:[.,\s]\d{3})+|\d{4,6}|\d{2,3}(?:[.,]\d)?\s*[kK])'
+        currency = r'(?:\s*(?:€|eur(?:os)?\b|k€))?'
+        separator = r'\s*(?:-|–|—|a|to|y|hasta)\s*'
+        salary_words = r'(?:salario|salary|sueldo|retribuci[oó]n|banda salarial|compensaci[oó]n|brutos?|gross)'
+
+        def to_thousands(raw: str) -> Optional[int]:
+            raw = raw.strip().lower()
+            try:
+                if raw.endswith('k'):
+                    value = float(raw[:-1].strip().replace(',', '.'))
                 else:
-                    val = int(match)
-                    if 15 <= val <= 200:
-                        return f"{val}k€"
-        
+                    value = int(re.sub(r'[.,\s]', '', raw)) / 1000
+            except ValueError:
+                return None
+            value = int(round(value))
+            # Rango razonable para un salario anual (10k-300k)
+            return value if 10 <= value <= 300 else None
+
+        def has_salary_context(start: int, end: int, matched: str) -> bool:
+            window = text[max(0, start - 60):min(len(text), end + 20)].lower()
+            return bool(re.search(r'€|\beur|' + salary_words, window)) or 'k' in matched.lower()
+
+        def currency_symbol(start: int, end: int) -> str:
+            """Moneda que aparece junto al importe; vacío si la oferta no la indica"""
+            window = text[max(0, start - 30):min(len(text), end + 15)].lower()
+            if re.search(r'€|\beur', window):
+                return '€'
+            if re.search(r'\$|\busd\b', window):
+                return '$'
+            if re.search(r'£|\bgbp\b', window):
+                return '£'
+            return ''
+
+        # 1. Rangos: "40.000 - 50.000 EUR", "40.000€ - 50.000€", "40k-50k"
+        for m in re.finditer(amount + currency + separator + amount + currency, text, re.IGNORECASE):
+            low, high = to_thousands(m.group(1)), to_thousands(m.group(2))
+            if low and high and low <= high and has_salary_context(m.start(), m.end(), m.group(0)):
+                return f"{low}k-{high}k{currency_symbol(m.start(), m.end())}"
+
+        # 2. Importe único junto a una palabra de salario: "Salario: 35.000 €"
+        m = re.search(salary_words + r'[^\d\n]{0,30}' + amount, text, re.IGNORECASE)
+        if m:
+            value = to_thousands(m.group(1))
+            if value:
+                return f"{value}k{currency_symbol(m.start(1), m.end())}"
+
+        # 3. Importe único con moneda: "35.000€", "35k€"
+        for m in re.finditer(amount + r'\s*(?:€|eur(?:os)?\b)', text, re.IGNORECASE):
+            value = to_thousands(m.group(1))
+            if value:
+                return f"{value}k€"
+
         return None
     
     def _extract_years_experience(self, text: str) -> Optional[str]:
@@ -459,10 +498,23 @@ class JobParser:
         
         # 1. Buscar tecnologías mencionadas (evitar duplicados)
         found_techs = set()
+        text_lower_full = text.lower()
         for tech in technologies:
-            if tech.lower() in text.lower() and tech not in found_techs:
+            positions = self._find_term_positions(text_lower_full, tech)
+            if positions and tech not in found_techs:
                 found_techs.add(tech)
-                
+
+                # Si la oferta tiene secciones ("Requisitos imprescindibles" / "Deseables"), mandan ellas.
+                # Se miran todas las apariciones: "Python" en el título no la hace deseable
+                # si luego aparece en los requisitos imprescindibles.
+                sections = {self._section_at(text_lower_full, pos) for pos in positions}
+                if 'must' in sections:
+                    must_have.append(tech)
+                    continue
+                if 'nice' in sections:
+                    nice_to_have.append(tech)
+                    continue
+
                 # Contextos que indican requisito obligatorio
                 must_context = [
                     'imprescindible', 'obligatorio', 'requerido', 'necesario',
@@ -503,9 +555,12 @@ class JobParser:
             if phrase.lower() in text_lower:
                 # Buscar contexto para determinar si es obligatorio o deseable
                 phrase_context = self._get_context_around_word(text_lower, phrase, 150)
-                
+                section = self._section_at(text_lower, text_lower.find(phrase.lower()))
+
                 # Determinar si aparece en sección de conocimientos deseables
-                if any(marker in phrase_context for marker in [
+                if section == 'must':
+                    must_have.append(phrase)
+                elif section == 'nice' or any(marker in phrase_context for marker in [
                     'conocimientos deseables', 'valorable', 'deseable', 
                     'plus', 'adicional', 'ideal'
                 ]):
@@ -519,23 +574,69 @@ class JobParser:
         must_have.extend(bullet_requirements['must'])
         nice_to_have.extend(bullet_requirements['nice'])
         
-        # 3. Buscar frases de requisitos
+        # 3. Buscar frases de requisitos (salvo las que ya están dentro de una viñeta)
+        bullet_text = ' | '.join(bullet_requirements['must'] + bullet_requirements['nice']).lower()
         requirement_phrases = self._extract_requirement_phrases(text)
-        must_have.extend(requirement_phrases['must'])
-        nice_to_have.extend(requirement_phrases['nice'])
-        
-        # Limpiar y deduplicar
-        must_have = list(set([req.strip() for req in must_have 
-                             if isinstance(req, str) and len(req.strip()) > 2]))
-        nice_to_have = list(set([req.strip() for req in nice_to_have 
-                                if isinstance(req, str) and len(req.strip()) > 2]))
-        
+        must_have.extend(p for p in requirement_phrases['must'] if p.lower() not in bullet_text)
+        nice_to_have.extend(p for p in requirement_phrases['nice'] if p.lower() not in bullet_text)
+
+        # Limpiar y deduplicar conservando el orden (sin distinguir mayúsculas),
+        # para que el recorte a 10/8 elementos sea siempre el mismo
+        def _dedupe(items):
+            seen, result = set(), []
+            for req in items:
+                if not isinstance(req, str):
+                    continue
+                req = req.strip().rstrip(':;,')
+                key = req.lower()
+                # >= 2 para no perder tecnologías cortas como "Go" o "R"
+                if len(req) >= 2 and key not in seen:
+                    seen.add(key)
+                    result.append(req)
+            return result
+
+        must_have = _dedupe(must_have)
+        nice_to_have = _dedupe(nice_to_have)
+
         # Remover duplicados entre must y nice (priorizar must)
-        nice_to_have = [req for req in nice_to_have if req not in must_have]
+        must_keys = {req.lower() for req in must_have}
+        nice_to_have = [req for req in nice_to_have if req.lower() not in must_keys]
         
         # Limitar a un número razonable: max 10 must-have y 8 nice-to-have
         return must_have[:10], nice_to_have[:8]
     
+    # Marcadores de sección. La sección de un término es la del marcador más cercano que lo precede.
+    _MUST_MARKERS = re.compile(
+        r'requisitos|requirements|imprescindible|obligatori|indispensable|must[\s-]have|'
+        r'se requiere|required|qué buscamos|que buscamos|what we.re looking for',
+        re.IGNORECASE)
+    _NICE_MARKERS = re.compile(
+        r'deseable|valorable|se valorar|nice[\s-]to[\s-]have|\bplus\b|preferible|bonus|'
+        r'no necesario|ser[aá] un plus|would be a plus',
+        re.IGNORECASE)
+    _NEUTRAL_MARKERS = re.compile(
+        r'qué ofrecemos|que ofrecemos|ofrecemos|beneficios|funciones|responsabilidades|'
+        r'responsibilities|what we offer|benefits',
+        re.IGNORECASE)
+
+    def _section_at(self, text_lower: str, position: int) -> Optional[str]:
+        """Devuelve 'must', 'nice' o None según la sección en la que está `position`"""
+        if position is None or position < 0:
+            return None
+        best_pos, best_kind = -1, None
+        for kind, pattern in (('must', self._MUST_MARKERS),
+                              ('nice', self._NICE_MARKERS),
+                              ('neutral', self._NEUTRAL_MARKERS)):
+            for m in pattern.finditer(text_lower, 0, position):
+                if m.end() <= position and m.start() > best_pos:
+                    best_pos, best_kind = m.start(), kind
+        return best_kind if best_kind in ('must', 'nice') else None
+
+    def _find_term_positions(self, text_lower: str, term: str) -> List[int]:
+        """Posiciones de `term` como palabra completa (no 'go' dentro de 'google')"""
+        pattern = r'(?<![\w+#.])' + re.escape(term.lower()) + r'(?![\w+#])'
+        return [m.start() for m in re.finditer(pattern, text_lower)]
+
     def _get_context_around_word(self, text: str, word: str, context_size: int = 50) -> str:
         """Obtiene el contexto alrededor de una palabra"""
         index = text.find(word.lower())
@@ -562,25 +663,26 @@ class JobParser:
         """Extrae requisitos en formato de lista con viñetas"""
         bullet_requirements = {'must': [], 'nice': []}
         
-        # Buscar listas con viñetas
-        bullet_patterns = [
-            r'[•\-\*]\s*([^.\n]+)',
-            r'\d+\.\s*([^.\n]+)',
-            r'[▪▫]\s*([^.\n]+)'
-        ]
-        
-        for pattern in bullet_patterns:
-            matches = re.findall(pattern, text)
-            for match in matches:
-                if isinstance(match, str):
-                    match = match.strip()
-                    if len(match) > 10 and len(match) < 100:
-                        # Clasificar según contexto
-                        if any(word in match.lower() for word in ['valorable', 'deseable', 'plus']):
-                            bullet_requirements['nice'].append(match)
-                        else:
-                            bullet_requirements['must'].append(match)
-        
+        # Viñetas solo al inicio de línea: "- ", "• ", "* ", "▪ ", "1. ", "1) "
+        # (antes se capturaban guiones de rangos como "40.000 - 50.000")
+        bullet_pattern = re.compile(r'^[ \t]*(?:[•\-\*▪▫·]|\d{1,2}[.)])[ \t]+([^\n]+)$', re.MULTILINE)
+        text_lower = text.lower()
+
+        for m in bullet_pattern.finditer(text):
+            item = m.group(1).strip().rstrip('.;')
+            if not (10 < len(item) < 100):
+                continue
+            section = self._section_at(text_lower, m.start())
+            in_offer_section = self._NEUTRAL_MARKERS.search(
+                text_lower, 0, m.start()) and section is None
+            if in_offer_section:
+                # Viñetas de "Qué ofrecemos" o "Funciones" no son requisitos
+                continue
+            if section == 'nice' or any(word in item.lower() for word in ['valorable', 'deseable', 'plus']):
+                bullet_requirements['nice'].append(item)
+            else:
+                bullet_requirements['must'].append(item)
+
         return bullet_requirements
     
     def _extract_requirement_phrases(self, text: str) -> Dict[str, List[str]]:
@@ -596,19 +698,19 @@ class JobParser:
             r'capacidad (?:para|de) ([^.,\n]+)'
         ]
         
+        text_lower = text.lower()
         for pattern in requirement_patterns:
-            matches = re.findall(pattern, text.lower())
-            # Filtrar solo strings para evitar error dict.strip()
-            string_matches = [match.strip() for match in matches
-                              if isinstance(match, str)]
-            requirement_phrases['must'].extend(string_matches)
-        
-        # Limpiar y limitar
-        clean_requirements = []
-        for req in requirement_phrases['must']:
-            if len(req) > 2 and len(req) < 50:
-                clean_requirements.append(req)
-        
-        requirement_phrases['must'] = list(set(clean_requirements))[:10]  # Max 10 requisitos únicos
-        
+            for m in re.finditer(pattern, text_lower):
+                phrase = m.group(1).strip()
+                if not (2 < len(phrase) < 50):
+                    continue
+                if self._section_at(text_lower, m.start()) == 'nice':
+                    requirement_phrases['nice'].append(phrase)
+                else:
+                    requirement_phrases['must'].append(phrase)
+
+        # Max 10 requisitos únicos por tipo, en orden de aparición
+        for kind in ('must', 'nice'):
+            requirement_phrases[kind] = list(dict.fromkeys(requirement_phrases[kind]))[:10]
+
         return requirement_phrases
