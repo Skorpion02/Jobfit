@@ -5,6 +5,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import shutil
+import subprocess
+
 import pytest
 
 from config.settings import settings
@@ -50,3 +53,20 @@ def test_demo_status_uses_provider_name(app, monkeypatch):
     assert "Groq" in status
     assert "LM Studio" not in status
 
+
+def test_deploy_script_dry_run():
+    root = Path(__file__).resolve().parent.parent
+    if not (root / ".git").exists() or shutil.which("git") is None:
+        pytest.skip("necesita git y el repositorio (git ls-files)")
+    result = subprocess.run(
+        [sys.executable, "scripts/deploy_space.py", "--dry-run"],
+        cwd=root, capture_output=True, text=True, encoding="utf-8",
+    )
+    assert result.returncode == 0, result.stderr
+    out = result.stdout
+    assert "Dockerfile" in out
+    assert "README.md (space/README.md)" in out
+    assert "DEMO_MODE=true" in out
+    # Nada de lo que no hace falta en el Space
+    for excluded in (".github/", "notebooks/", "docs/", ".bat"):
+        assert excluded not in out
