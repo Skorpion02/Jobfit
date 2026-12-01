@@ -355,9 +355,11 @@ class JobFitApp:
             diagnostics.append(f"- **URL configurada:** `{settings.lmstudio_base_url}`")
             diagnostics.append(f"- **Modelo configurado:** `{settings.lmstudio_model}`")
             diagnostics.append(f"- **Habilitado:** {'✅ Sí' if settings.use_lmstudio else '❌ No'}")
-            diagnostics.append(f"- **Estado:** {'✅ Conectado' if lmstudio_client.available else '❌ No disponible'}")
-            
-            if lmstudio_client.available:
+            # El diagnóstico comprueba la conexión en el momento (LM Studio puede abrirse o cerrarse)
+            connected = lmstudio_client.refresh()
+            diagnostics.append(f"- **Estado:** {'✅ Conectado' if connected else '❌ No disponible'}")
+
+            if connected:
                 diagnostics.append(f"- **Modelo activo:** `{lmstudio_client.model}`")
                 models = lmstudio_client.get_available_models()
                 if models:
@@ -440,7 +442,8 @@ class JobFitApp:
             from src.llm.lmstudio_client import lmstudio_client
             from config.settings import settings
             
-            if settings.use_lmstudio and lmstudio_client.available:
+            # Al cargar la página se comprueba ya, sin esperar al intervalo de reintento
+            if settings.use_lmstudio and lmstudio_client.refresh():
                 models = lmstudio_client.get_available_models()
                 current_model = lmstudio_client.model
                 return f"""
@@ -923,18 +926,16 @@ No se pudieron procesar los requisitos o el CV. Verifica que:
     def create_interface(self):
         """Crea la interfaz Gradio"""
         
-        # Verificar estado de LM Studio
-        lmstudio_status = self._get_lmstudio_status()
-        
         with gr.Blocks(title="JobFit Agent") as app:
-            gr.Markdown(f"""
+            gr.Markdown("""
 # 🎯 JobFit Agent
 ## Auditoría Inteligente de Ofertas y Adaptación de CV
 
 Analiza ofertas de trabajo y adapta tu CV de forma inteligente sin añadir información falsa.
-
-{lmstudio_status}
 """)
+            # Estado de LM Studio: se vuelve a comprobar cada vez que se carga la página,
+            # así detecta LM Studio aunque se haya abierto después de arrancar JobFit
+            lmstudio_status_md = gr.Markdown(self._get_lmstudio_status())
             
             with gr.Tabs():
                 # Pestaña 1: Auditoría de Oferta
@@ -1173,7 +1174,9 @@ Este agente inteligente te ayuda a:
 - No se almacenan CVs ni información personal
 - Archivos temporales se eliminan automáticamente
 """)
-        
+
+            app.load(self._get_lmstudio_status, outputs=lmstudio_status_md)
+
         return app
 
 def launch_app():

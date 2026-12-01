@@ -61,7 +61,7 @@ docker compose up -d --build
 # Abre http://localhost:7860
 ```
 
-- **LM Studio:** déjalo abierto en tu equipo con el servidor en el puerto `1234`. El contenedor se conecta a él a través de `host.docker.internal`. JobFit comprueba la conexión al arrancar: si abres LM Studio después, ejecuta `docker compose restart`.
+- **LM Studio:** déjalo abierto en tu equipo con el servidor en el puerto `1234`. El contenedor se conecta a él a través de `host.docker.internal`. Si abres LM Studio después de arrancar JobFit, lo detecta solo: recarga la página o espera unos segundos (reintenta cada 30 s), sin reiniciar el contenedor.
 - **Sin LM Studio:** la app arranca igualmente en modo básico (reglas).
 - **Otro puerto:** `JOBFIT_PORT=8080 docker compose up -d`.
 - **Otro servidor compatible con la API de OpenAI:** `JOBFIT_LLM_URL=http://mi-servidor:1234/v1 docker compose up -d`.
@@ -92,7 +92,7 @@ Sin LM Studio, la app funciona en **modo básico** (reglas). Con LM Studio activ
 1. Descarga desde [lmstudio.ai](https://lmstudio.ai)
 2. Carga un modelo (Llama 3, Mistral, Qwen)
 3. **Local Server** → **Start Server** (puerto `1234`)
-4. Vuelve a JobFit → detecta la conexión automáticamente
+4. Vuelve a JobFit y recarga la página → detecta la conexión sin reiniciar la app
 
 ---
 
@@ -177,6 +177,7 @@ python scripts/check_env.py              # Verificar entorno
 LMSTUDIO_BASE_URL=http://localhost:1234/v1
 LMSTUDIO_MODEL=local-model
 USE_LMSTUDIO=true
+LMSTUDIO_RECHECK_SECONDS=30
 ```
 
 ---

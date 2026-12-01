@@ -1,87 +1,131 @@
-from openai import OpenAI
+from openai import OpenAI, APIConnectionError, APITimeoutError, NotFoundError
 import json
 import logging
+import threading
+import time
 from typing import Dict, Optional
 from config.settings import settings
 
 
 class LMStudioClient:
-    """Cliente para interactuar con LM Studio local"""
-    
+    """Cliente para interactuar con LM Studio local.
+
+    La disponibilidad no se fija al arrancar: si LM Studio no responde, se vuelve a
+    comprobar (como mucho cada `settings.lmstudio_recheck_seconds`) la próxima vez que
+    alguien pregunte por `available`. Así JobFit detecta LM Studio aunque se abra
+    después, y deja de usarlo si se cierra, sin reiniciar la app ni el contenedor.
+    """
+
+    # Comprobación rápida: si LM Studio no está, no queremos bloquear la interfaz
+    CHECK_TIMEOUT_SECONDS = 5.0
+
     def __init__(self):
         self.logger = logging.getLogger(__name__)
         self.base_url = settings.lmstudio_base_url
         self.model = settings.lmstudio_model
-        self.client = None
-        self.available = self._check_availability()
-    
-    def _check_availability(self) -> bool:
-        """Verifica si LM Studio está disponible"""
-        self.logger.info("="*60)
-        self.logger.info("🤖 VERIFICANDO CONEXIÓN CON LM STUDIO")
-        self.logger.info(f"📍 URL: {self.base_url}")
-        self.logger.info("="*60)
-        
-        try:
-            # Crear cliente OpenAI apuntando a LM Studio
-            self.logger.debug("Creando cliente OpenAI...")
-            self.client = OpenAI(
-                base_url=self.base_url,
-                api_key="lm-studio",  # LM Studio no requiere API key real
-                timeout=90.0  # Timeout de 90 segundos para procesamiento de IA
-            )
-            
-            # Intentar listar modelos disponibles
-            self.logger.info("📋 Consultando modelos disponibles...")
-            models_response = self.client.models.list()
-            available_models = [model.id for model in models_response.data]
-            
-            if not available_models:
-                self.logger.warning("⚠️ No hay modelos cargados en LM Studio")
-                self.logger.warning("💡 Abre LM Studio y carga un modelo en la pestaña 'Local Server'")
+        # Crear el cliente no abre ninguna conexión
+        self.client = OpenAI(
+            base_url=self.base_url,
+            api_key="lm-studio",  # LM Studio no requiere API key real
+            timeout=90.0  # Timeout de 90 segundos para procesamiento de IA
+        )
+        self._available = False
+        self._last_check = 0.0
+        self._lock = threading.Lock()
+
+        if settings.use_lmstudio:
+            self._check_availability(verbose=True)
+        else:
+            self.logger.info("LM Studio desactivado (USE_LMSTUDIO=false): modo básico por reglas")
+
+    @property
+    def available(self) -> bool:
+        """True si LM Studio responde. Si no respondía, se reintenta tras el intervalo."""
+        if not settings.use_lmstudio:
+            return False
+        if not self._available and time.monotonic() - self._last_check >= settings.lmstudio_recheck_seconds:
+            self._check_availability(verbose=False)
+        return self._available
+
+    @available.setter
+    def available(self, value: bool) -> None:
+        self._available = bool(value)
+        self._last_check = time.monotonic()
+
+    def refresh(self) -> bool:
+        """Comprueba ahora mismo la conexión, sin esperar al intervalo de reintento"""
+        if not settings.use_lmstudio:
+            return False
+        return self._check_availability(verbose=False)
+
+    def _mark_unavailable(self, reason: str) -> None:
+        if self._available:
+            self.logger.warning(f"⚠️ LM Studio ha dejado de responder ({reason}). "
+                                f"Modo básico hasta que vuelva; se reintentará automáticamente.")
+        self.available = False
+
+    def _check_availability(self, verbose: bool = True) -> bool:
+        """Verifica si LM Studio está disponible.
+
+        verbose=True (al arrancar) muestra el diagnóstico completo. En los reintentos
+        solo se registra el cambio de estado, para no llenar los logs.
+        """
+        with self._lock:
+            was_available = self._available
+            if verbose:
+                self.logger.info("="*60)
+                self.logger.info("🤖 VERIFICANDO CONEXIÓN CON LM STUDIO")
+                self.logger.info(f"📍 URL: {self.base_url}")
+                self.logger.info("="*60)
+
+            try:
+                quick_client = self.client.with_options(timeout=self.CHECK_TIMEOUT_SECONDS, max_retries=0)
+                models_response = quick_client.models.list()
+                available_models = [model.id for model in models_response.data]
+
+                if not available_models:
+                    if verbose or was_available:
+                        self.logger.warning("⚠️ No hay modelos cargados en LM Studio")
+                        self.logger.warning("💡 Abre LM Studio y carga un modelo en la pestaña 'Local Server'")
+                    self.available = False
+                    return False
+
+                # Verificar si el modelo configurado está disponible
+                if settings.lmstudio_model in available_models:
+                    self.model = settings.lmstudio_model
+                elif self.model not in available_models:
+                    # Usar el primer modelo disponible
+                    self.model = available_models[0]
+
+                if verbose or not was_available:
+                    self.logger.info("="*60)
+                    self.logger.info("✅ LM STUDIO CONECTADO EXITOSAMENTE")
+                    self.logger.info(f"   Modelos: {', '.join(available_models[:5])}")
+                    self.logger.info(f"   Usando modelo: {self.model}")
+                    self.logger.info("="*60)
+                self.available = True
+                return True
+
+            except Exception as e:
+                if verbose:
+                    self.logger.error("="*60)
+                    self.logger.error("❌ LM STUDIO NO DISPONIBLE")
+                    self.logger.error(f"No se puede conectar a LM Studio en {self.base_url}")
+                    self.logger.error(f"Error: {type(e).__name__}: {e}")
+                    self.logger.error("💡 Verifica que LM Studio está abierto y el servidor local iniciado (puerto 1234)")
+                    self.logger.error(f"💡 Funcionará en modo básico (reglas) y se reintentará cada "
+                                      f"{settings.lmstudio_recheck_seconds}s")
+                    self.logger.error("="*60)
+                elif was_available:
+                    self.logger.warning(f"⚠️ LM Studio ha dejado de responder: {type(e).__name__}")
+                else:
+                    self.logger.debug(f"LM Studio sigue sin responder: {type(e).__name__}")
+                self.available = False
                 return False
-            
-            self.logger.info(f"✅ Encontrados {len(available_models)} modelo(s):")
-            for idx, model in enumerate(available_models, 1):
-                self.logger.info(f"   {idx}. {model}")
-            
-            # Verificar si el modelo configurado está disponible
-            if self.model not in available_models:
-                # Usar el primer modelo disponible
-                old_model = self.model
-                self.model = available_models[0]
-                self.logger.info(f"🔄 Modelo '{old_model}' no encontrado")
-                self.logger.info(f"✅ Usando modelo: {self.model}")
-            else:
-                self.logger.info(f"✅ Usando modelo configurado: {self.model}")
-            
-            self.logger.info("="*60)
-            self.logger.info("✅ LM STUDIO CONECTADO EXITOSAMENTE")
-            self.logger.info("="*60)
-            return True
-            
-        except ConnectionError as e:
-            self.logger.error("="*60)
-            self.logger.error("❌ ERROR DE CONEXIÓN")
-            self.logger.error(f"No se puede conectar a LM Studio en {self.base_url}")
-            self.logger.error("💡 Verifica que:")
-            self.logger.error("   1. LM Studio está abierto")
-            self.logger.error("   2. El servidor local está iniciado")
-            self.logger.error("   3. El puerto 1234 está disponible")
-            self.logger.error(f"Detalles: {e}")
-            self.logger.error("="*60)
-            return False
-        except Exception as e:
-            self.logger.error("="*60)
-            self.logger.error("❌ LM STUDIO NO DISPONIBLE")
-            self.logger.error(f"Error: {type(e).__name__}: {e}")
-            self.logger.error("💡 Funcionará en modo fallback (reglas)")
-            self.logger.error("="*60)
-            return False
-    
+
     def chat_completion(self, prompt: str, system_message: str = None, temperature: float = 0.1, max_tokens: int = 2000) -> Optional[str]:
         """Realiza una consulta a LM Studio"""
-        if not self.available or not self.client:
+        if not self.available:
             self.logger.warning("🚫 LM Studio no disponible, no se puede hacer la consulta")
             return None
         
@@ -124,8 +168,13 @@ class LMStudioClient:
             self.logger.debug(f"   Tokens usados: {getattr(response.usage, 'total_tokens', 'N/A')}")
             
             return response_content
-            
+
         except Exception as e:
+            # LM Studio cerrado o modelo descargado: pasar a modo básico y reintentar más tarde.
+            # Un timeout no cuenta: el modelo puede estar simplemente tardando.
+            if isinstance(e, NotFoundError) or (
+                    isinstance(e, APIConnectionError) and not isinstance(e, APITimeoutError)):
+                self._mark_unavailable(type(e).__name__)
             self.logger.error("="*60)
             self.logger.error("❌ ERROR EN CONSULTA A LM STUDIO")
             self.logger.error(f"Tipo: {type(e).__name__}")

@@ -208,8 +208,10 @@ class CVFullAnalyzer:
     cv_data (dict parseado), job_data (dict parseado) y preferencias del usuario.
     """
 
-    def __init__(self):
-        self.llm_available = lmstudio_client is not None and lmstudio_client.available
+    @property
+    def llm_available(self) -> bool:
+        # Se consulta en cada uso: LM Studio puede abrirse o cerrarse con la app en marcha
+        return lmstudio_client is not None and lmstudio_client.available
 
     # ── Extracción automática de logros y stack ──
     def _extract_cv_insights(self, cv_text: str):
