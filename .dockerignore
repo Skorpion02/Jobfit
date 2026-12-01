@@ -1,0 +1,28 @@
+# Version control and local environments
+.git
+.gitignore
+venv/
+env/
+.venv/
+.env
+
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ipynb_checkpoints/
+
+# Generated outputs and logs
+logs/
+exports/
+data/temp/
+
+# Not needed at runtime
+assets/
+docs/
+*.bat
+Dockerfile
+docker-compose.yml
+.dockerignore
+.vscode/
+.idea/

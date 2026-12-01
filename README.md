@@ -9,6 +9,7 @@
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue?logo=python)](https://python.org)
 [![Gradio](https://img.shields.io/badge/Interfaz-Gradio-orange)](https://gradio.app)
 [![LM Studio](https://img.shields.io/badge/IA-LM%20Studio-purple)](https://lmstudio.ai)
+[![Docker](https://img.shields.io/badge/Docker-compose-2496ED?logo=docker&logoColor=white)](#con-docker)
 [![License](https://img.shields.io/badge/Licencia-MIT-green)](LICENSE)
 
 ---
@@ -47,6 +48,39 @@ O con doble clic en Windows:
 
 ```
 start_jobfit.bat
+```
+
+---
+
+## Con Docker
+
+Funciona igual en Windows, macOS y Linux, sin instalar Python. La imagen usa PyTorch para CPU e incluye el modelo de embeddings, así que arranca sin conexión a internet.
+
+```bash
+docker compose up -d --build
+# Abre http://localhost:7860
+```
+
+- **LM Studio:** déjalo abierto en tu equipo con el servidor en el puerto `1234`. El contenedor se conecta a él a través de `host.docker.internal`. JobFit comprueba la conexión al arrancar: si abres LM Studio después, ejecuta `docker compose restart`.
+- **Sin LM Studio:** la app arranca igualmente en modo básico (reglas).
+- **Otro puerto:** `JOBFIT_PORT=8080 docker compose up -d`.
+- **Otro servidor compatible con la API de OpenAI:** `JOBFIT_LLM_URL=http://mi-servidor:1234/v1 docker compose up -d`.
+- **Forzar el modo básico:** `JOBFIT_USE_LLM=false docker compose up -d`.
+- **Logs:** `docker compose logs -f`. **Parar:** `docker compose down`.
+
+Modo CLI con un CV de tu equipo (los resultados se guardan en `./exports`):
+
+```bash
+docker compose run --rm \
+  -v "$PWD/mi_cv.pdf:/app/data/cv.pdf:ro" \
+  -v "$PWD/exports:/app/exports" \
+  jobfit python main.py --cli --job-url "https://ejemplo.com/oferta" --cv-path data/cv.pdf
+```
+
+Tests dentro del contenedor:
+
+```bash
+docker compose run --rm jobfit python -m pytest tests -q
 ```
 
 ---

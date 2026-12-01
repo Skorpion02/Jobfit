@@ -1,0 +1,23 @@
+services:
+  jobfit:
+    build: .
+    image: jobfit:latest
+    container_name: jobfit
+    ports:
+      - "${JOBFIT_PORT:-7860}:7860"
+    environment:
+      # LM Studio running on the host machine. Override with JOBFIT_LLM_URL
+      # (any OpenAI-compatible endpoint) without touching your local .env.
+      LMSTUDIO_BASE_URL: ${JOBFIT_LLM_URL:-http://host.docker.internal:1234/v1}
+      USE_LMSTUDIO: ${JOBFIT_USE_LLM:-true}
+    extra_hosts:
+      # Makes host.docker.internal work on Linux too (Docker Desktop already has it)
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - jobfit-exports:/app/exports
+      - jobfit-logs:/app/logs
+    restart: unless-stopped
+
+volumes:
+  jobfit-exports:
+  jobfit-logs:
