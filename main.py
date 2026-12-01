@@ -414,6 +414,36 @@ def run_cli_mode(args):
         logger.error(f"Error en modo CLI: {e}")
         raise
 
+def print_system_info():
+    """Muestra información del sistema y de la configuración"""
+    import platform
+    from config.settings import settings
+
+    print("JobFit Agent - Información del sistema")
+    print(f"  Python:          {platform.python_version()} ({platform.system()} {platform.machine()})")
+    for module in ('gradio', 'sentence_transformers', 'torch', 'sklearn', 'openai'):
+        try:
+            version = getattr(__import__(module), '__version__', 'desconocida')
+        except ImportError:
+            version = 'no instalado'
+        print(f"  {module + ':':<22} {version}")
+    print(f"  Modelo embeddings: {settings.embedding_model}")
+    print(f"  LM Studio URL:     {settings.lmstudio_base_url}")
+    print(f"  Usar LM Studio:    {settings.use_lmstudio}")
+
+
+def run_notebook_mode():
+    """Lanza el notebook de demostración con Jupyter, si está instalado"""
+    import shutil
+    import subprocess
+
+    notebook = Path(__file__).parent / 'notebooks' / 'demo.ipynb'
+    if shutil.which('jupyter') is None:
+        logger.error("Jupyter no está instalado. Ejecuta: pip install notebook")
+        sys.exit(1)
+    subprocess.run(['jupyter', 'notebook', str(notebook)], check=False)
+
+
 def main():
     """Función principal"""
     parser = argparse.ArgumentParser(
