@@ -6,6 +6,7 @@
 
 > **Adapta tu CV a cualquier oferta de trabajo con IA local — 100% privado, 100% tuyo.**
 
+[![CI](https://github.com/Skorpion02/Jobfit/actions/workflows/ci.yml/badge.svg)](https://github.com/Skorpion02/Jobfit/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue?logo=python)](https://python.org)
 [![Gradio](https://img.shields.io/badge/Interfaz-Gradio-orange)](https://gradio.app)
 [![LM Studio](https://img.shields.io/badge/IA-LM%20Studio-purple)](https://lmstudio.ai)
