@@ -1,16 +1,18 @@
-#!/usr/bin/env python3
 """
-Test del nuevo formato profesional de CV
+Test del formato profesional del CV exportado a DOCX
 """
 
 import sys
-import os
-sys.path.append(os.path.join(os.path.dirname(__file__), 'src'))
+from pathlib import Path
 
-from generator.cv_adapter import CVAdapter
-import json
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-def test_professional_cv_format():
+from docx import Document
+
+from src.generator.cv_adapter import CVAdapter
+
+
+def test_professional_cv_format(tmp_path):
     """Prueba el nuevo formato profesional del CV"""
     
     # CV de ejemplo
@@ -111,23 +113,16 @@ def test_professional_cv_format():
     adapter = CVAdapter()
     adapted_cv = adapter.adapt_cv(sample_cv, job_offer, matching_results)
     
-    # Generar archivo DOCX profesional
-    filename = 'exports/cv_profesional_test.docx'
-    result_file = adapter.export_to_docx(adapted_cv, filename)
-    
-    print(f"✅ CV profesional generado exitosamente: {result_file}")
-    print("\n=== MEJORAS IMPLEMENTADAS ===")
-    print("📐 Márgenes ajustados (0.8 pulgadas)")
-    print("🎨 Colores profesionales (azul corporativo #1F4E79)")
-    print("📝 Tipografía mejorada con tamaños variables")
-    print("📊 Habilidades categorizadas por tipo")
-    print("🔗 Separadores visuales entre secciones")
-    print("✨ Formato centrado para encabezado")
-    print("📋 Viñetas mejoradas para experiencia")
-    print("🎯 Proyectos destacados limitados a top 3")
-    print("📞 Iconos en información de contacto")
-    
-    return result_file
+    # Generar archivo DOCX profesional (en una carpeta temporal del test)
+    filename = tmp_path / 'cv_profesional_test.docx'
+    result_file = adapter.export_to_docx(adapted_cv, str(filename))
 
-if __name__ == "__main__":
-    test_professional_cv_format()
+    assert result_file
+    assert Path(result_file).is_file()
+
+    # El DOCX se abre y contiene los datos del CV
+    document = Document(result_file)
+    text = "\n".join(p.text for p in document.paragraphs).lower()
+    assert len(document.paragraphs) > 5
+    assert "roberto de gouveia" in text
+    assert "python" in text
