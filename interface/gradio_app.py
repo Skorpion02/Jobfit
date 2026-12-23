@@ -1,6 +1,7 @@
 import gradio as gr
 import os
 import json
+import logging
 from typing import Dict, Optional, Tuple, List
 import tempfile
 from pathlib import Path
@@ -11,12 +12,14 @@ from config.settings import settings
 from src.scraper.job_scraper import JobScraper
 from src.auditor.realism_scorer import RealismScorer
 from src.extractor.job_parser import JobParser
-from src.extractor.cv_parser import CVParser
+from src.extractor.cv_parser import CVParser, CVReadError, log_exception_without_content
 from src.matcher.semantic_matcher import SemanticMatcher
 from src.generator.cv_adapter import CVAdapter
 from src.generator.ats_optimizer import ATS_Optimizer # <- Importar el nuevo optimizador
-from src.generator.cv_full_analyzer import CVFullAnalyzer  # <- Análisis Pro ATS
+from src.generator.cv_full_analyzer import CVFullAnalyzer, MAX_TEXT_CHARS  # <- Análisis Pro ATS
 import uuid # <- Importar para nombres de archivo únicos
+
+logger = logging.getLogger(__name__)
 
 DEMO_DISABLED_MESSAGE = "Desactivado en la demo pública: los logs mostrarían la actividad de otros usuarios."
 
@@ -78,36 +81,38 @@ class JobFitApp:
         Ejecuta el análisis completo ATS y devuelve los 6 entregables
         formateados para la interfaz Gradio.
 
-        Returns (tuple of 8):
+        Returns (tuple of 9):
             tab_a_md, tab_b_md, tab_c_md, tab_d_text, tab_e_md, tab_f_md,
-            download_cv_txt, status_md
+            download_cv_txt, download_cv_docx, status_md
+            (las descargas son None si el CV no se ha reescrito)
         """
+        def fail(message: str):
+            return message, "", "", "", "", "", None, None, message
+
         try:
-            # 1. Obtener texto de la oferta
+            if not job_url.strip() and not job_text_manual.strip():
+                return fail("❌ Proporciona una URL o pega el texto de la oferta.")
+            if not cv_file:
+                return fail("❌ Sube un archivo de CV (PDF, DOCX o TXT).")
+
+            # 1. Leer el CV. Va primero: si no se puede leer, no se gasta ninguna llamada al LLM
+            cv_file_path = cv_file if isinstance(cv_file, str) else cv_file.name
+            file_ext = os.path.splitext(cv_file_path)[1][1:].lower()
+            try:
+                cv_data = self.cv_parser.parse_cv(cv_file_path, file_ext)
+            except CVReadError as exc:
+                return fail(f"❌ {exc}")
+
+            # 2. Obtener texto de la oferta
             if job_url.strip():
                 job_text = self.scraper.scrape_job_offer(job_url.strip())
                 if not job_text:
-                    err = "❌ No se pudo extraer el texto de la URL proporcionada."
-                    return err, "", "", "", "", "", None, None, err
-            elif job_text_manual.strip():
-                job_text = job_text_manual.strip()
+                    return fail("❌ No se pudo extraer el texto de la URL proporcionada.")
             else:
-                err = "❌ Proporciona una URL o pega el texto de la oferta."
-                return err, "", "", "", "", "", None, None, err
+                job_text = job_text_manual.strip()
 
-            # 2. Parsear oferta
+            # 3. Parsear oferta
             job_data = self.job_parser.extract_job_data(job_text)
-
-            # 3. Parsear CV
-            if not cv_file:
-                err = "❌ Sube un archivo de CV (PDF, DOCX o TXT)."
-                return err, "", "", "", "", "", None, None, err
-
-            cv_file_path = cv_file if isinstance(cv_file, str) else cv_file.name
-            file_ext = os.path.splitext(cv_file_path)[1][1:].lower()
-            cv_data = self.cv_parser.parse_cv(cv_file_path, file_ext)
-            if cv_data is None:
-                cv_data = {}
 
             # 4. Ejecutar análisis completo
             # logros y stack se auto-extraen del CV por el LLM en CVFullAnalyzer
@@ -124,11 +129,18 @@ class JobFitApp:
             )
 
             llm_name = settings.llm_provider_name
-            llm_note = (
-                f"\n> 🤖 **{llm_name} activo** — análisis generado con IA\n"
-                if results.get("llm_used")
-                else f"\n> ⚠️ **{llm_name} no disponible** — resultados aproximados (modo básico)\n"
-            )
+            sources = results["llm_sources"]
+            basic_reason = (f"Sin respuesta válida de {llm_name}" if results["llm_available"]
+                            else f"{llm_name} no disponible")
+            # La nota de cada pestaña depende de si ese entregable salió del LLM
+            llm_notes = {
+                letter: (
+                    f"\n> 🤖 **{llm_name} activo** — análisis generado con IA\n"
+                    if from_llm
+                    else f"\n> ⚠️ **{basic_reason}** — resultado aproximado (modo básico)\n"
+                )
+                for letter, from_llm in sources.items()
+            }
 
             # ── Formatear A) Diagnóstico ──────────
             a = results["A_diagnosis"]
@@ -142,7 +154,7 @@ class JobFitApp:
                 f"- ({g.get('impacto','?').upper()}) {g['gap']}"
                 for g in a.get("gaps", [])
             )
-            tab_a = f"""{llm_note}
+            tab_a = f"""{llm_notes['A']}
 ## A) Diagnóstico de Encaje
 
 ### Resumen de la oferta
@@ -177,7 +189,7 @@ class JobFitApp:
             kw_table = "| Keyword | Categoría | Estado | Ubicación en CV | Sugerencia |\n"
             kw_table += "|---------|-----------|--------|-----------------|------------|\n"
             kw_table += "\n".join(rows)
-            tab_b = f"""{llm_note}
+            tab_b = f"""{llm_notes['B']}
 ## B) Keywords ATS\n\n{kw_table}\n"""
 
             # ── Formatear C) Plan de cambios ──────
@@ -194,7 +206,7 @@ class JobFitApp:
                     for c in lista
                 )
 
-            tab_c = f"""{llm_note}
+            tab_c = f"""{llm_notes['C']}
 ## C) Plan de Cambios Priorizado
 
 ### 🔴 Alto Impacto
@@ -210,19 +222,21 @@ class JobFitApp:
             # ── D) CV reescrito (texto plano) ─────
             tab_d = results["D_cv_rewritten"]
 
-            # Crear archivos para descarga
-            temp_dir = Path(tempfile.gettempdir()) / "jobfit_exports"
-            temp_dir.mkdir(exist_ok=True)
-            uid = uuid.uuid4()
-            txt_path = temp_dir / f"cv_ats_pro_{uid}.txt"
-            with open(txt_path, "w", encoding="utf-8") as fh:
-                fh.write(tab_d)
-            docx_path = temp_dir / f"cv_ats_pro_{uid}.docx"
-            self._plain_text_to_docx(tab_d, str(docx_path))
+            # Crear archivos para descarga. Sin CV reescrito, tab_d es un aviso: no se descarga
+            txt_file = docx_file = None
+            if sources["D"]:
+                temp_dir = Path(tempfile.gettempdir()) / "jobfit_exports"
+                temp_dir.mkdir(exist_ok=True)
+                uid = uuid.uuid4()
+                txt_file = str(temp_dir / f"cv_ats_pro_{uid}.txt")
+                with open(txt_file, "w", encoding="utf-8") as fh:
+                    fh.write(tab_d)
+                docx_file = str(temp_dir / f"cv_ats_pro_{uid}.docx")
+                self._plain_text_to_docx(tab_d, docx_file)
 
             # ── Formatear E) Variantes ────────────
             e = results["E_variants"]
-            tab_e = f"""{llm_note}
+            tab_e = f"""{llm_notes['E']}
 ## E) Variante 1 — ATS-first
 *(Alta densidad de keywords, natural)*
 
@@ -253,7 +267,7 @@ class JobFitApp:
             )
             ok_count = sum(1 for c in checklist_items if c.get("estado") == "ok")
             total = len(checklist_items)
-            tab_f = f"""{llm_note}
+            tab_f = f"""{llm_notes['F']}
 ## F) Checklist ATS Final
 
 **Estado general: {ok_count}/{total} puntos OK**
@@ -261,14 +275,36 @@ class JobFitApp:
 {checklist_md}
 """
 
-            status = (f"✅ Análisis completo generado con {llm_name}" if results.get('llm_used')
-                      else f"✅ Análisis completo generado (modo básico — {llm_name} no disponible)")
-            return tab_a, tab_b, tab_c, tab_d, tab_e, tab_f, str(txt_path), str(docx_path), status
+            status = self._analysis_status(sources, results["truncated"])
+            return tab_a, tab_b, tab_c, tab_d, tab_e, tab_f, txt_file, docx_file, status
 
         except Exception as exc:
-            import traceback
-            err = f"❌ Error en el análisis: {exc}\n\n```\n{traceback.format_exc()}\n```"
-            return err, "", "", "", "", "", None, None, err
+            # La traza va al log, nunca a la pantalla
+            log_exception_without_content(logger, "Error inesperado en el análisis completo", exc)
+            return fail("❌ Error inesperado en el análisis. Vuelve a intentarlo; "
+                        "si se repite, el detalle está en el log de la aplicación.")
+
+    @staticmethod
+    def _analysis_status(sources: Dict[str, bool], truncated: List[str]) -> str:
+        """Estado final: ✅ solo si los seis entregables salieron del LLM."""
+        llm_name = settings.llm_provider_name
+        basic = [letter for letter, from_llm in sources.items() if not from_llm]
+        if not basic:
+            status = f"✅ Análisis completo generado con {llm_name}"
+        elif len(basic) == len(sources):
+            status = (f"⚠️ Análisis en modo básico: {llm_name} no ha generado ningún apartado. "
+                      "Los resultados son aproximados y no hay CV reescrito.")
+        else:
+            letters = basic[0] if len(basic) == 1 else f"{', '.join(basic[:-1])} y {basic[-1]}"
+            status = (f"⚠️ Análisis parcial: {len(sources) - len(basic)} de {len(sources)} apartados "
+                      f"generados con {llm_name}. En modo básico: {letters}.")
+            if not sources["D"]:
+                status += " No hay CV reescrito para descargar."
+        if truncated:
+            limit = f"{MAX_TEXT_CHARS:,}".replace(",", ".")
+            status += (f"\n\n⚠️ Texto demasiado largo ({' y '.join(truncated)}): solo se han analizado "
+                       f"los primeros {limit} caracteres.")
+        return status
 
     def _plain_text_to_docx(self, text: str, filename: str) -> str:
         """
@@ -1019,7 +1055,8 @@ A) Diagnóstico · B) Keywords · C) Plan de cambios · D) CV reescrito · E) Va
                             gr.Markdown("#### 📁 Datos de entrada")
                             pro_cv_file = gr.File(
                                 label="CV (PDF, DOCX o TXT)",
-                                file_types=[".pdf", ".docx", ".txt"],
+                                # .doc se admite solo para poder explicar que hay que convertirlo
+                                file_types=[".pdf", ".docx", ".txt", ".doc"],
                             )
                             pro_job_url = gr.Textbox(
                                 label="🔗 URL de la oferta (opcional)",

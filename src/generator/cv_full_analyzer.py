@@ -12,7 +12,7 @@ Orquesta los 6 entregables del análisis completo ATS:
 import json
 import logging
 import re
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 
 from config.settings import settings
 
@@ -36,13 +36,42 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
+# Límite único del CV y de la oferta en los prompts
+MAX_TEXT_CHARS = 12_000
+# Con menos texto original que esto, el CV se monta a partir de las secciones del parser
+MIN_RAW_TEXT_CHARS = 100
+
 
 # ─────────────────────────────────────────────────────────
 #  Helpers
 # ─────────────────────────────────────────────────────────
 
+def _limit_text(text: str, source: str) -> Tuple[str, bool]:
+    """Aplica MAX_TEXT_CHARS cortando en un salto de línea. Devuelve (texto, si se ha cortado)."""
+    if len(text) <= MAX_TEXT_CHARS:
+        return text, False
+    cut = text.rfind("\n", 0, MAX_TEXT_CHARS + 1)
+    if cut < MAX_TEXT_CHARS // 2:
+        # Línea enorme: cortar en su inicio perdería casi todo, así que se corta entre palabras
+        cut = max(cut, text.rfind(" ", 0, MAX_TEXT_CHARS + 1))
+    if cut < MAX_TEXT_CHARS // 2:
+        cut = MAX_TEXT_CHARS
+    logger.warning("%s demasiado largo: de %d caracteres se usan %d (límite: %d)",
+                   source, len(text), cut, MAX_TEXT_CHARS)
+    return text[:cut].rstrip(), True
+
+
 def _cv_to_text(cv_data: dict) -> str:
-    """Convierte el diccionario de CV parseado a texto plano para los prompts."""
+    """Texto del CV para los prompts, con el límite de longitud aplicado."""
+    return _limit_text(_full_cv_text(cv_data), "CV")[0]
+
+
+def _full_cv_text(cv_data: dict) -> str:
+    """Texto original del CV. Solo si no lo hay, se monta con las secciones del parser."""
+    raw = cv_data.get("raw_text") or ""
+    if len(raw.strip()) >= MIN_RAW_TEXT_CHARS:
+        return raw
+
     parts = []
 
     personal = cv_data.get("personal_info", {})
@@ -67,7 +96,7 @@ def _cv_to_text(cv_data: dict) -> str:
             company = exp.get("company", "")
             period = exp.get("period", "")
             parts.append(f"  {title} | {company} | {period}")
-            for desc in (exp.get("description") or [])[:5]:
+            for desc in exp.get("description") or []:
                 if isinstance(desc, str) and desc.strip():
                     parts.append(f"    - {desc.strip()}")
 
@@ -91,6 +120,11 @@ def _cv_to_text(cv_data: dict) -> str:
             elif isinstance(edu, str):
                 parts.append(f"  {edu}")
 
+    certifications = cv_data.get("certifications", [])
+    if certifications:
+        parts.append("\nCERTIFICACIONES:")
+        parts.extend(f"  {cert}" for cert in certifications)
+
     projects = cv_data.get("projects", [])
     if projects:
         parts.append("\nPROYECTOS:")
@@ -102,16 +136,19 @@ def _cv_to_text(cv_data: dict) -> str:
     if languages:
         parts.append(f"\nIDIOMAS: {', '.join(languages) if isinstance(languages, list) else languages}")
 
-    raw = cv_data.get("raw_text", "")
-    if raw and len("\n".join(parts)) < 300:
-        # Fallback si el CV parseado tiene muy poca info
-        parts.append(f"\nTEXTO COMPLETO DEL CV:\n{raw[:3000]}")
+    if raw.strip():
+        parts.append(f"\nTEXTO COMPLETO DEL CV:\n{raw}")
 
     return "\n".join(parts)
 
 
 def _job_to_text(job_data: dict) -> str:
-    """Convierte el diccionario de la oferta a texto plano para los prompts."""
+    """Texto de la oferta para los prompts, con el límite de longitud aplicado."""
+    return _limit_text(_full_job_text(job_data), "Oferta")[0]
+
+
+def _full_job_text(job_data: dict) -> str:
+    """Convierte el diccionario de la oferta a texto plano, con el texto original completo."""
     parts = []
     if job_data.get("title"):
         parts.append(f"PUESTO: {job_data['title']}")
@@ -129,10 +166,10 @@ def _job_to_text(job_data: dict) -> str:
     if job_data.get("nice_to_have"):
         reqs = "\n".join(f"- {r}" for r in job_data["nice_to_have"])
         parts.append(f"\nREQUISITOS DESEABLES:\n{reqs}")
-    if job_data.get("description"):
-        parts.append(f"\nDESCRIPCIÓN COMPLETA:\n{job_data['description'][:2000]}")
-    if job_data.get("raw_text") and not job_data.get("description"):
-        parts.append(f"\nDESCRIPCIÓN:\n{job_data['raw_text'][:2000]}")
+    # `description` es un extracto (reglas) o un resumen (LLM): se prefiere el texto original
+    description = job_data.get("raw_text") or job_data.get("description")
+    if description:
+        parts.append(f"\nDESCRIPCIÓN COMPLETA:\n{description}")
     return "\n".join(parts)
 
 
@@ -200,6 +237,23 @@ def _llm(prompt: str, max_tokens: int = 2000) -> Optional[str]:
     return None
 
 
+def _llm_available() -> bool:
+    return bool(lmstudio_client and lmstudio_client.available)
+
+
+def _llm_answer_cut() -> bool:
+    """True si la última respuesta se descartó por llegar cortada."""
+    return bool(getattr(lmstudio_client, "last_response_cut", False))
+
+
+def _llm_problem() -> str:
+    """Por qué falta el entregable recién pedido: respuesta cortada, no válida o sin servicio."""
+    name = settings.llm_provider_name
+    if _llm_answer_cut():
+        return f"La respuesta de {name} se ha cortado por falta de espacio"
+    return f"{name} no ha dado una respuesta válida" if _llm_available() else f"{name} no disponible"
+
+
 # ─────────────────────────────────────────────────────────
 #  Clase principal
 # ─────────────────────────────────────────────────────────
@@ -209,11 +263,6 @@ class CVFullAnalyzer:
     Genera los 6 entregables del análisis completo ATS a partir de
     cv_data (dict parseado), job_data (dict parseado) y preferencias del usuario.
     """
-
-    @property
-    def llm_available(self) -> bool:
-        # Se consulta en cada uso: LM Studio puede abrirse o cerrarse con la app en marcha
-        return lmstudio_client is not None and lmstudio_client.available
 
     # ── Extracción automática de logros y stack ──
     def _extract_cv_insights(self, cv_text: str):
@@ -270,11 +319,14 @@ class CVFullAnalyzer:
                 "D_cv_rewritten": str,
                 "E_variants": dict,
                 "F_checklist": dict,
-                "llm_used": bool,
+                "llm_sources": dict,      # {"A": bool, ..., "F": bool}: True si salió del LLM
+                "llm_used": bool,         # True si algún entregable salió del LLM
+                "llm_available": bool,    # True si el LLM sigue disponible al terminar
+                "truncated": list,        # textos recortados por longitud: "CV", "oferta"
             }
         """
-        cv_text = _cv_to_text(cv_data)
-        job_text = _job_to_text(job_data)
+        cv_text, cv_cut = _limit_text(_full_cv_text(cv_data), "CV")
+        job_text, job_cut = _limit_text(_full_job_text(job_data), "Oferta")
 
         logger.info("Iniciando análisis completo ATS...")
 
@@ -286,12 +338,16 @@ class CVFullAnalyzer:
             if not stack.strip():
                 stack = stack_auto
 
-        a = self._deliverable_a(cv_text, job_text, idioma, longitud, rol_objetivo, nivel)
-        b = self._deliverable_b(cv_text, job_text)
-        c = self._deliverable_c(cv_text, job_text, a)
-        d = self._deliverable_d(cv_text, job_text, idioma, longitud, rol_objetivo, nivel, logros, stack)
-        e = self._deliverable_e(cv_text, job_text, idioma, rol_objetivo, nivel)
-        f = self._deliverable_f(job_text, d)
+        # Cada entregable indica si salió del LLM o es la reserva por reglas
+        sources = {}
+        a, sources["A"] = self._deliverable_a(cv_text, job_text, idioma, longitud, rol_objetivo, nivel)
+        b, sources["B"] = self._deliverable_b(cv_text, job_text)
+        c, sources["C"] = self._deliverable_c(cv_text, job_text, a)
+        d, sources["D"] = self._deliverable_d(
+            cv_text, job_text, idioma, longitud, rol_objetivo, nivel, logros, stack)
+        e, sources["E"] = self._deliverable_e(cv_text, job_text, idioma, rol_objetivo, nivel)
+        # Sin CV reescrito, D es un aviso: no hay nada que revisar con el LLM
+        f, sources["F"] = self._deliverable_f(job_text, d if sources["D"] else None)
 
         return {
             "A_diagnosis": a,
@@ -300,11 +356,14 @@ class CVFullAnalyzer:
             "D_cv_rewritten": d,
             "E_variants": e,
             "F_checklist": f,
-            "llm_used": self.llm_available,
+            "llm_sources": sources,
+            "llm_used": any(sources.values()),
+            "llm_available": _llm_available(),
+            "truncated": [name for name, cut in (("CV", cv_cut), ("oferta", job_cut)) if cut],
         }
 
     # ── A) Diagnóstico de encaje ─────────────────
-    def _deliverable_a(self, cv_text, job_text, idioma, longitud, rol_objetivo, nivel) -> dict:
+    def _deliverable_a(self, cv_text, job_text, idioma, longitud, rol_objetivo, nivel) -> Tuple[dict, bool]:
         logger.info("Generando diagnóstico de encaje (A)...")
         prompt = DIAGNOSIS_PROMPT.format(
             job_offer=job_text,
@@ -318,10 +377,10 @@ class CVFullAnalyzer:
         if response:
             result = _safe_json(response, {})
             if result.get("score") is not None:
-                return result
+                return result, True
 
         # Fallback sin LLM
-        return self._fallback_diagnosis(cv_text, job_text)
+        return self._fallback_diagnosis(cv_text, job_text), False
 
     def _fallback_diagnosis(self, cv_text: str, job_text: str) -> dict:
         """Diagnóstico básico sin LLM basado en solapamiento de palabras."""
@@ -330,7 +389,7 @@ class CVFullAnalyzer:
         overlap = job_words & cv_words
         score = min(100, int(len(overlap) / max(len(job_words), 1) * 200))
         return {
-            "resumen_oferta": f"Oferta procesada en modo básico ({settings.llm_provider_name} no disponible). Revisión manual recomendada.",
+            "resumen_oferta": f"Oferta procesada en modo básico (sin respuesta válida de {settings.llm_provider_name}). Revisión manual recomendada.",
             "score": score,
             "razon_score": f"Score estimado basado en solapamiento de {len(overlap)} términos comunes.",
             "fortalezas": [{"fortaleza": f"Término común: {w}", "cita_cv": w} for w in list(overlap)[:5]],
@@ -338,17 +397,17 @@ class CVFullAnalyzer:
         }
 
     # ── B) Keywords ATS ──────────────────────────
-    def _deliverable_b(self, cv_text: str, job_text: str) -> dict:
+    def _deliverable_b(self, cv_text: str, job_text: str) -> Tuple[dict, bool]:
         logger.info("Extrayendo keywords ATS (B)...")
         prompt = KEYWORDS_PROMPT.format(job_offer=job_text, cv_text=cv_text)
         response = _llm(prompt, max_tokens=2000)
         if response:
             result = _safe_json(response, {})
             if result.get("keywords"):
-                return result
+                return result, True
 
         # Fallback
-        return self._fallback_keywords(job_text, cv_text)
+        return self._fallback_keywords(job_text, cv_text), False
 
     def _fallback_keywords(self, job_text: str, cv_text: str) -> dict:
         words = re.findall(r"\b[A-Za-z][A-Za-zÁÉÍÓÚáéíóú+#.]{3,}\b", job_text)
@@ -368,7 +427,7 @@ class CVFullAnalyzer:
         return {"keywords": keywords}
 
     # ── C) Plan de cambios ───────────────────────
-    def _deliverable_c(self, cv_text: str, job_text: str, diagnosis: dict) -> dict:
+    def _deliverable_c(self, cv_text: str, job_text: str, diagnosis: dict) -> Tuple[dict, bool]:
         logger.info("Generando plan de cambios (C)...")
         diagnosis_summary = (
             f"Score: {diagnosis.get('score', 'N/A')}/100. "
@@ -383,10 +442,10 @@ class CVFullAnalyzer:
         if response:
             result = _safe_json(response, {})
             if result.get("cambios"):
-                return result
+                return result, True
 
         # Fallback
-        return self._fallback_changes(diagnosis)
+        return self._fallback_changes(diagnosis), False
 
     def _fallback_changes(self, diagnosis: dict) -> dict:
         cambios = [
@@ -426,7 +485,7 @@ class CVFullAnalyzer:
         nivel: str,
         logros: str,
         stack: str,
-    ) -> str:
+    ) -> Tuple[str, bool]:
         logger.info("Reescribiendo CV (D)...")
         prompt = CV_REWRITE_PROMPT.format(
             job_offer=job_text,
@@ -439,11 +498,23 @@ class CVFullAnalyzer:
             stack=stack or "Extraer del CV original",
         )
         response = _llm(prompt, max_tokens=3000)
-        if response and len(response.strip()) > 200:
-            return self._clean_cv_output(response.strip())
+        # Se mide después de limpiar: una respuesta que solo trae notas no es un CV
+        rewritten = self._clean_cv_output(response.strip()) if response else ""
+        if len(rewritten) > 200:
+            return rewritten, True
 
         # Fallback: devolver el cv_text con nota
-        if settings.demo_mode:
+        if _llm_answer_cut():
+            how_to = f"⚠️ {_llm_problem()}. CV reescrito no generado.\n\n"
+            if settings.demo_mode:
+                how_to += "Repite el análisis con un CV o una oferta más cortos.\n\n"
+            else:
+                how_to += (
+                    "Para generar el CV reescrito, haz una de estas dos cosas y repite el análisis:\n"
+                    "- Carga el modelo en LM Studio con más contexto (16.384 tokens o más)\n"
+                    "- Usa un CV o una oferta más cortos\n\n"
+                )
+        elif settings.demo_mode:
             how_to = (
                 f"⚠️ {settings.llm_provider_name} no ha respondido (puede ser el límite de uso de la demo). "
                 "CV reescrito no generado.\n\n"
@@ -451,9 +522,9 @@ class CVFullAnalyzer:
             )
         else:
             how_to = (
-                f"⚠️ {settings.llm_provider_name} no disponible. CV reescrito no generado.\n\n"
+                f"⚠️ {_llm_problem()}. CV reescrito no generado.\n\n"
                 "Para generar el CV reescrito:\n"
-                "1. Inicia LM Studio\n"
+                "1. Comprueba que LM Studio está abierto\n"
                 "2. Carga un modelo (ej. LLaMA3, Mistral, Qwen)\n"
                 "3. Inicia el servidor local\n"
                 "4. Repite el análisis\n\n"
@@ -462,7 +533,7 @@ class CVFullAnalyzer:
             how_to
             + "--- CV ORIGINAL (sin reescribir) ---\n\n"
             + cv_text
-        )
+        ), False
 
     # ── Limpieza de salida del CV ────────────────
     @staticmethod
@@ -512,14 +583,11 @@ class CVFullAnalyzer:
     # ── E) Variantes Resumen + Skills ────────────
     def _deliverable_e(
         self, cv_text: str, job_text: str, idioma: str, rol_objetivo: str, nivel: str
-    ) -> dict:
+    ) -> Tuple[dict, bool]:
         logger.info("Generando variantes Resumen+Skills (E)...")
-        # Truncar entradas para evitar exceder el contexto y dejar tokens libres
-        job_trimmed = job_text[:1500] + ("..." if len(job_text) > 1500 else "")
-        cv_trimmed = cv_text[:2000] + ("..." if len(cv_text) > 2000 else "")
         prompt = VARIANTS_PROMPT.format(
-            job_offer=job_trimmed,
-            cv_text=cv_trimmed,
+            job_offer=job_text,
+            cv_text=cv_text,
             idioma=idioma,
             rol_objetivo=rol_objetivo or "El indicado en la oferta",
             nivel=nivel or "No especificado",
@@ -528,36 +596,36 @@ class CVFullAnalyzer:
         if response:
             result = _safe_json(response, {})
             if result.get("ats_first") and result.get("recruiter_first"):
-                return result
+                return result, True
 
         # Fallback
         return {
             "ats_first": {
-                "resumen": f"⚠️ {settings.llm_provider_name} no disponible: variante no generada.",
+                "resumen": f"⚠️ {_llm_problem()}: variante no generada.",
                 "skills": "Completa con tus skills relevantes para la oferta.",
             },
             "recruiter_first": {
-                "resumen": f"⚠️ {settings.llm_provider_name} no disponible: variante no generada.",
+                "resumen": f"⚠️ {_llm_problem()}: variante no generada.",
                 "skills": "Completa con tus skills más diferenciadoras.",
             },
-        }
+        }, False
 
     # ── F) Checklist ATS ─────────────────────────
-    def _deliverable_f(self, job_text: str, cv_adapted: str) -> dict:
+    def _deliverable_f(self, job_text: str, cv_adapted: Optional[str]) -> Tuple[dict, bool]:
+        """Checklist del CV reescrito. Con cv_adapted=None (D no generado) no se consulta al LLM."""
         logger.info("Generando checklist ATS (F)...")
-        job_summary = job_text[:600] + ("..." if len(job_text) > 600 else "")
-        cv_preview = cv_adapted[:1500] + ("..." if len(cv_adapted) > 1500 else "")
-        prompt = ATS_CHECKLIST_PROMPT.format(
-            job_offer_summary=job_summary,
-            cv_adapted=cv_preview,
-        )
-        response = _llm(prompt, max_tokens=1200)
-        if response:
-            result = _safe_json(response, {})
-            if result.get("checklist"):
-                return result
+        if cv_adapted:
+            prompt = ATS_CHECKLIST_PROMPT.format(
+                job_offer_summary=job_text,
+                cv_adapted=cv_adapted,
+            )
+            response = _llm(prompt, max_tokens=1200)
+            if response:
+                result = _safe_json(response, {})
+                if result.get("checklist"):
+                    return result, True
 
-        # Fallback estático
+        # Fallback estático: nadie ha comprobado estos puntos, así que ninguno es "ok"
         return {
             "checklist": [
                 {"punto": "Sin tablas ni columnas en el CV", "estado": "advertencia", "detalle": "Verifica que el formato sea texto plano"},
@@ -566,9 +634,9 @@ class CVFullAnalyzer:
                 {"punto": "Longitud máx. 2 páginas", "estado": "advertencia", "detalle": "Cuenta las páginas en el editor"},
                 {"punto": "Datos de contacto completos", "estado": "advertencia", "detalle": "Nombre, email, teléfono, LinkedIn mínimo"},
                 {"punto": "Verbos de acción en experiencia", "estado": "advertencia", "detalle": "Cada bullet debe comenzar con un verbo (Lideré, Desarrollé, Optimicé…)"},
-                {"punto": "Sin información inventada o no respaldable", "estado": "ok", "detalle": "Revisa que todo sea verificable"},
+                {"punto": "Sin información inventada o no respaldable", "estado": "advertencia", "detalle": "Revisa que todo sea verificable"},
                 {"punto": "Fechas en formato estándar (MM/AAAA)", "estado": "advertencia", "detalle": "Ej: 03/2022 - 01/2024"},
                 {"punto": "Idioma consistente en todo el CV", "estado": "advertencia", "detalle": "No mezclar español e inglés salvo términos técnicos"},
-                {"punto": "Sin iconos, gráficos ni imágenes", "estado": "ok", "detalle": "ATS no puede leer elementos visuales"},
+                {"punto": "Sin iconos, gráficos ni imágenes", "estado": "advertencia", "detalle": "ATS no puede leer elementos visuales"},
             ]
-        }
+        }, False

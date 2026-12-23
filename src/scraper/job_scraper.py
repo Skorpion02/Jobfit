@@ -4,6 +4,8 @@ from typing import Optional
 import re
 import logging
 
+from .html_text import html_to_text
+
 # Importar scraper de LinkedIn
 try:
     from .linkedin_job_scraper import scrape_linkedin_job, is_linkedin_job_url
@@ -18,6 +20,7 @@ except ImportError:
         return False
 
 logger = logging.getLogger(__name__)
+
 
 class JobScraper:
     def __init__(self, timeout: int = 30):
@@ -81,12 +84,12 @@ class JobScraper:
             for selector in selectors:
                 element = soup.select_one(selector)
                 if element:
-                    return self._clean_text(element.get_text(strip=True))
+                    return self._clean_text(html_to_text(element))
 
             # Fallback: todo el body
             body = soup.find('body')
             if body:
-                return self._clean_text(body.get_text(strip=True))
+                return self._clean_text(html_to_text(body))
 
             return None
         except Exception as e:
@@ -164,28 +167,26 @@ class JobScraper:
         for selector in selectors:
             element = soup.select_one(selector)
             if element:
-                return element.get_text(strip=True)
+                return html_to_text(element)
         
         # Fallback: todo el body
         body = soup.find('body')
         if body:
-            return body.get_text(strip=True)
+            return html_to_text(body)
         
-        return soup.get_text(strip=True)
+        return html_to_text(soup)
     
     def _clean_text(self, text: str) -> str:
-        """Limpia el texto extraído"""
-        # Remover espacios excesivos
-        text = re.sub(r'\s+', ' ', text)
-        
-        # Remover caracteres especiales problemáticos
-        text = re.sub(r'[^\w\s.,;:!?()-]', '', text)
-        
+        """Colapsa espacios y líneas vacías, sin perder saltos de línea ni símbolos (C++, €, CI/CD)"""
+        text = re.sub(r'[^\S\n]+', ' ', text)
+        text = re.sub(r' ?\n ?', '\n', text)
+        text = re.sub(r'\n{3,}', '\n\n', text).strip()
+
         # Limitar longitud
         if len(text) > 10000:
             text = text[:10000] + "..."
-        
-        return text.strip()
+
+        return text
 
     def scrape_linkedin_alternative(
         self, job_title: str, company: str = "", location: str = ""

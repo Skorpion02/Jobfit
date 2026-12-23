@@ -32,6 +32,8 @@ class LMStudioClient:
         self._available = False
         self._last_check = 0.0
         self._lock = threading.Lock()
+        # Por hilo: la interfaz atiende a varios usuarios con este mismo cliente
+        self._last_response = threading.local()
 
         if settings.use_lmstudio:
             self._check_availability(verbose=True)
@@ -51,6 +53,11 @@ class LMStudioClient:
     def available(self, value: bool) -> None:
         self._available = bool(value)
         self._last_check = time.monotonic()
+
+    @property
+    def last_response_cut(self) -> bool:
+        """True si la última consulta de este hilo se descartó por llegar cortada"""
+        return getattr(self._last_response, 'cut', False)
 
     def refresh(self) -> bool:
         """Comprueba ahora mismo la conexión, sin esperar al intervalo de reintento"""
@@ -124,7 +131,11 @@ class LMStudioClient:
                 return False
 
     def chat_completion(self, prompt: str, system_message: str = None, temperature: float = 0.1, max_tokens: int = 2000) -> Optional[str]:
-        """Realiza una consulta a LM Studio"""
+        """Realiza una consulta a LM Studio.
+
+        Devuelve None si falla o si la respuesta llega cortada (véase `last_response_cut`).
+        """
+        self._last_response.cut = False
         if not self.available:
             self.logger.warning("🚫 LM Studio no disponible, no se puede hacer la consulta")
             return None
@@ -161,7 +172,18 @@ class LMStudioClient:
             )
             
             elapsed_time = time.time() - start_time
-            response_content = response.choices[0].message.content
+            choice = response.choices[0]
+            if getattr(choice, 'finish_reason', None) == 'length':
+                # Un CV o un JSON a medias no se puede dar por bueno. El servicio sigue disponible.
+                self._last_response.cut = True
+                self.logger.warning(
+                    f"⚠️ Respuesta descartada: se ha cortado por longitud "
+                    f"(tokens de entrada: {getattr(response.usage, 'prompt_tokens', 'N/A')}, "
+                    f"de salida: {getattr(response.usage, 'completion_tokens', 'N/A')}, "
+                    f"máximo de salida: {max_tokens})")
+                return None
+
+            response_content = choice.message.content
             
             self.logger.info(f"✅ Respuesta recibida en {elapsed_time:.2f}s")
             self.logger.debug(f"   Respuesta length: {len(response_content)} caracteres")

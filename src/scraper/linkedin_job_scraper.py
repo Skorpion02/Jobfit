@@ -22,7 +22,9 @@ from typing import Optional, Dict, Any
 from urllib.parse import urlparse, parse_qs
 
 import requests
-from bs4 import BeautifulSoup, Tag
+from bs4 import BeautifulSoup
+
+from .html_text import html_to_line, html_to_text
 
 # Configurar logging
 logger = logging.getLogger(__name__)
@@ -174,47 +176,6 @@ def fetch_about_html(job_id: str) -> Optional[str]:
                      "desde ningún endpoint")
 
 
-def _html_to_text_preserving_lists(element: Tag) -> str:
-    """
-    Convierte HTML a texto preservando la estructura de listas.
-    
-    Args:
-        element: Elemento BeautifulSoup a convertir
-        
-    Returns:
-        Texto formateado con viñetas para listas
-    """
-    result = []
-    
-    for child in element.children:
-        if hasattr(child, 'name'):
-            if child.name in ['ul', 'ol']:
-                # Procesar listas
-                for li in child.find_all('li'):
-                    li_text = li.get_text(strip=True)
-                    if li_text:
-                        result.append(f"• {li_text}")
-            elif child.name in ['p', 'div', 'section']:
-                # Procesar párrafos y secciones
-                text = child.get_text(strip=True)
-                if text:
-                    result.append(text)
-            elif child.name in ['br']:
-                result.append("")
-            else:
-                # Procesar otros elementos recursivamente
-                text = _html_to_text_preserving_lists(child)
-                if text:
-                    result.append(text)
-        else:
-            # Texto directo
-            text = str(child).strip()
-            if text:
-                result.append(text)
-    
-    return '\n'.join(result)
-
-
 def parse_about_text(html: str) -> Dict[str, Any]:
     """
     Extrae la información de la oferta desde el HTML con múltiples selectores.
@@ -251,7 +212,7 @@ def parse_about_text(html: str) -> Dict[str, Any]:
         for selector in title_selectors:
             title_elem = soup.select_one(selector)
             if title_elem and title_elem.get_text(strip=True):
-                result['title'] = title_elem.get_text(strip=True)
+                result['title'] = html_to_line(title_elem)
                 logger.info(f"Título encontrado: {result['title']}")
                 break
         
@@ -267,7 +228,7 @@ def parse_about_text(html: str) -> Dict[str, Any]:
         for selector in company_selectors:
             company_elem = soup.select_one(selector)
             if company_elem and company_elem.get_text(strip=True):
-                result['company'] = company_elem.get_text(strip=True)
+                result['company'] = html_to_line(company_elem)
                 logger.info(f"Empresa encontrada: {result['company']}")
                 break
         
@@ -283,7 +244,7 @@ def parse_about_text(html: str) -> Dict[str, Any]:
         for selector in location_selectors:
             location_elem = soup.select_one(selector)
             if location_elem and location_elem.get_text(strip=True):
-                location_text = location_elem.get_text(strip=True)
+                location_text = html_to_line(location_elem)
                 # Filtrar texto que no sea ubicación
                 if not any(word in location_text.lower() for word in 
                           ['remote', 'híbrido', 'presencial', 'días', 'hace']):
@@ -306,7 +267,7 @@ def parse_about_text(html: str) -> Dict[str, Any]:
             desc_elem = soup.select_one(selector)
             if desc_elem:
                 # Usar función para preservar formato de listas
-                description = _html_to_text_preserving_lists(desc_elem)
+                description = html_to_text(desc_elem)
                 if description and len(description.strip()) > 50:
                     result['description'] = description.strip()
                     result['about'] = description.strip()
@@ -325,7 +286,7 @@ def parse_about_text(html: str) -> Dict[str, Any]:
         for selector in criteria_selectors:
             criteria_elems = soup.select(selector)
             for elem in criteria_elems:
-                text = elem.get_text(strip=True)
+                text = html_to_line(elem)
                 if 'years' in text.lower() or 'año' in text.lower():
                     result['criteria']['experience'] = text
                 elif 'degree' in text.lower() or 'university' in text.lower():
@@ -340,7 +301,7 @@ def parse_about_text(html: str) -> Dict[str, Any]:
             # Buscar el contenedor principal de contenido
             main_content = soup.find('main') or soup.find('body')
             if main_content:
-                text_content = main_content.get_text(strip=True)
+                text_content = html_to_text(main_content)
                 # Filtrar contenido de login/cookies
                 if len(text_content) > 200 and not any(
                     phrase in text_content.lower() for phrase in [
